@@ -296,6 +296,13 @@ async def accept(session: AsyncSession, services: Services, suggestion: Suggesti
         if new is not None and other is not None:
             await merge_things(session, keep=other, drop=new)  # the older page stays
 
+    elif suggestion.kind == "delete":
+        thing = await session.get(Thing, uuid.UUID(payload["thing_id"]))
+        if thing is not None:
+            if thing.is_self or thing.is_agent:
+                raise LookupError("That page cannot be deleted")
+            await session.delete(thing)
+
     suggestion.status = "accepted"
     await session.commit()
     return suggestion

@@ -9,6 +9,7 @@ from typing import Literal, Protocol
 import voyageai
 from anthropic import AsyncAnthropic
 
+from app.ai.agent import Brain, ClaudeBrain
 from app.ai.ask import Asker, ClaudeAsker
 from app.ai.convert import ClaudeConverter, Converter
 from app.ai.extraction import ClaudeExtractor, Extractor
@@ -114,6 +115,7 @@ class Services:
     storage: Storage | None = None
     asker: Asker | None = None
     suggester: Suggester | None = None
+    brain: Brain | None = None
 
 
 @lru_cache
@@ -129,4 +131,5 @@ def get_services() -> Services:
         ClaudeAsker(AsyncAnthropic(api_key=key), settings.ask_model),
         # Suggestions look across the map, so they use the same model that draws the lines.
         ClaudeSuggester(AsyncAnthropic(api_key=key, timeout=900.0), settings.map_model),
+        ClaudeBrain(AsyncAnthropic(api_key=key), settings.agent_model),
     )

@@ -202,3 +202,19 @@ class GraphEdge(BaseModel):
 class GraphOut(BaseModel):
     nodes: list[GraphNode]
     edges: list[GraphEdge]
+
+
+class AgentIn(BaseModel):
+    """Anything I type into the one box: a note, a question or an instruction."""
+
+    message: str = Field(min_length=1, max_length=50_000)
+    history: list[AskTurn] = Field(default_factory=list, max_length=30)
+    web: bool = False
+
+
+class AgentOut(BaseModel):
+    reply: str
+    did: list[str] = []  # what was changed, in plain words
+    pending: list[SuggestionOut] = []  # merges and deletions waiting for my yes
+    sources: list[AskSource] = []  # my notes the reply cites
+    saved_entry_ids: list[uuid.UUID] = []  # notes that were saved and are being filed

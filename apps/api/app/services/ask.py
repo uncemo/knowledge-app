@@ -30,13 +30,10 @@ _NEAREST_ENTRIES = text(
 _CITED = re.compile(r"\[E(\d+)\]")
 
 
-async def answer_question(
-    session: AsyncSession,
-    services: Services,
-    question: str,
-    web: bool = False,
-    history: list[dict] | None = None,
-) -> AskOut:
+async def gather(
+    session: AsyncSession, services: Services, question: str
+) -> tuple[AskContext, dict[str, Entry], list]:
+    """What the map holds that is relevant to a question: objects, lines and numbered notes."""
     (qvec,) = await services.embedder.embed([question], "query")
 
     things = await find_candidates(session, question, qvec, THINGS)
@@ -73,20 +70,34 @@ async def answer_question(
             for handle, e in by_handle.items()
         ],
     )
-    answer = await services.asker.answer(ctx, web, history or [])
+    return ctx, by_handle, things
 
+
+def cited_sources(text: str, by_handle: dict[str, Entry]) -> list[AskSource]:
+    """The notes an answer actually cites, in the order it cites them."""
     cited: dict[str, Entry] = {}
-    for number in _CITED.findall(answer.text):
+    for number in _CITED.findall(text):
         handle = f"E{number}"
         if handle in by_handle:
             cited.setdefault(handle, by_handle[handle])
+    return [
+        AskSource(ref=handle, entry=EntryOut.model_validate(entry, from_attributes=True))
+        for handle, entry in cited.items()
+    ]
 
+
+async def answer_question(
+    session: AsyncSession,
+    services: Services,
+    question: str,
+    web: bool = False,
+    history: list[dict] | None = None,
+) -> AskOut:
+    ctx, by_handle, things = await gather(session, services, question)
+    answer = await services.asker.answer(ctx, web, history or [])
     return AskOut(
         answer=answer.text,
-        sources=[
-            AskSource(ref=handle, entry=EntryOut.model_validate(entry, from_attributes=True))
-            for handle, entry in cited.items()
-        ],
+        sources=cited_sources(answer.text, by_handle),
         things=[ThingRef(id=t.id, name=t.name, type=t.type) for t in things],
         web_sources=[WebSourceOut(url=s.url, title=s.title) for s in answer.web_sources],
         used_web=bool(answer.web_sources),

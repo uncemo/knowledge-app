@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     map_model: str = "claude-fable-5-2"
     extraction_model: str = "claude-opus-5-5"
     ask_model: str = "claude-sonnet-5-5"
+    # The agent in the box: files notes, answers, and changes the map on my say-so.
+    agent_model: str = "claude-sonnet-5-5"
     # Reads photos, scanned PDFs and web pages into text before filing.
     reader_model: str = "claude-sonnet-5-5"
     embedding_model: str = "voyage-4"

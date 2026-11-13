@@ -29,7 +29,7 @@ async def _load(db: AsyncSession, suggestion_id: uuid.UUID) -> Suggestion:
 @router.get("/suggestions", response_model=list[SuggestionOut])
 async def feed(
     status: Status = "pending",
-    kind: Literal["idea", "link", "duplicate"] | None = None,
+    kind: Literal["idea", "link", "duplicate", "delete"] | None = None,
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):

@@ -117,24 +117,39 @@ The iOS app will talk to the Railway URL and send `API_TOKEN` with every request
 Uses a local database (`knowledge_test`, created automatically) and fake AI services, so
 tests never touch the hosted database. They need the local Postgres running.
 
-## Pages
+## Objects
 
-Everything has a page, and an object can be anything: a person, a company, an event, a place,
-an idea, an item, a day, a quote, or any other kind the AI names. One sentence can produce
-many objects. I have a page too.
+**Main objects** are the pages I go to: people, companies and ideas.
 
-Things people said are objects (type `quote`), whether I give the exact words or only report
-them. A quote has exactly one line, from the person who said it; its tags say what it is about.
+**Attached objects** hang off them: events, talks, photos, PDFs, places, days and opinions.
+An attached object can also float on its own. Nothing has to be connected.
 
-Things people think, mine included, are objects too (type `opinion`). An opinion has a line
-from the person who holds it, and a line to each thing it is about.
+- **Event:** anything that happened or will happen. Joined to who was involved, where, and its day.
+- **Talk:** anything someone said, a whole conversation or one remark. Named "Talk with Zed
+  on 2026-11-12", joined to everyone in it and to its day. What was said is kept as notes on it.
+- **Photo / PDF:** the file itself is an object, joined to the people, companies and ideas
+  it shows or mentions. `file_entry_id` leads to the original.
+- **Opinion:** something I think, or something the agent thinks. Joined to whoever holds it
+  and to what it is about. What other people think is a talk, not an opinion.
+- **Day:** named by its date, joined only to the events and talks that happened on it.
 
-Days are objects (type `day`, named by date) and are only ever joined to events. A page holds
-every fact recorded about that thing, its lines, its tags, and the entries it came from.
-`kb show <name>` prints one.
+A profile (`GET /things/{id}`) shows an object's free notes, its lines, and sections for
+its events, talks, photos, PDFs and opinions, newest first. I have a page too (`OWNER_NAME`,
+default "Me"), and so does the agent.
 
-My own page is made automatically (named by `OWNER_NAME`, default "Me"). "I", "me" and "my"
-in an entry point to it, so details about my own life have somewhere to go.
+## The agent
+
+`POST /agent` is the one box. I type a note, a question or an instruction, and the agent
+(Sonnet, with tools over the map) works out which:
+
+- **Something to remember** is saved word for word and filed in the background.
+- **A question** is answered from my notes, with the notes it cites.
+- **An instruction** changes the map: add or correct a note on an object, rename it, draw,
+  reword or remove a line, change tags. Old notes and lines are kept as history.
+
+Nothing in the app is edited by hand; this is how corrections are made. Deleting an object
+or merging two is never done without a yes: the request comes back under `pending`, and a
+later message ("yes") or `POST /suggestions/{id}/accept` carries it out.
 
 ## Ask and suggestions
 

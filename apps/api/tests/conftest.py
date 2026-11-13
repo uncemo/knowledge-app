@@ -78,12 +78,20 @@ def suggester():
 
 
 @pytest.fixture
-def services(embedder, converter, storage, asker, suggester):
+def brain():
+    from tests.fakes import ScriptedBrain
+
+    return ScriptedBrain()
+
+
+@pytest.fixture
+def services(embedder, converter, storage, asker, suggester, brain):
     """Build the pipeline's services around a given extractor and mapper."""
 
     def _services(extractor, mapper=None):
         return Services(
-            embedder, extractor, mapper or ScriptedMapper(), converter, storage, asker, suggester
+            embedder, extractor, mapper or ScriptedMapper(), converter, storage, asker, suggester,
+            brain,
         )
 
     return _services

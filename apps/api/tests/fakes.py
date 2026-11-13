@@ -2,7 +2,10 @@
 
 import hashlib
 import math
+import re
+import uuid
 from collections.abc import Callable
+from types import SimpleNamespace
 
 from app.ai.extraction import (
     EndedFact,
@@ -146,6 +149,49 @@ def connection(source, relation, target, reason="Same school.", tags=("people",)
     return ProposedConnection(
         source=source, target=target, relation=relation, reason=reason, tags=list(tags)
     )
+
+
+def use(tool, /, **arguments):
+    """A tool call, as the agent's model would make it."""
+    return SimpleNamespace(type="tool_use", id=f"tu_{uuid.uuid4().hex[:8]}", name=tool, input=arguments)
+
+
+def say(text):
+    return SimpleNamespace(type="text", text=text)
+
+
+class ScriptedBrain:
+    """Plays the agent's model: each step is a list of blocks, or a function of the messages so far."""
+
+    def __init__(self, *steps):
+        self.steps = list(steps)
+        self.calls = []  # (system, messages, tools) per step
+
+    async def step(self, system, messages, tools):
+        self.calls.append((system, [dict(m) for m in messages], tools))
+        step = self.steps.pop(0)
+        blocks = step(messages) if callable(step) else step
+        blocks = blocks if isinstance(blocks, list) else [blocks]
+        stop = "tool_use" if any(b.type == "tool_use" for b in blocks) else "end_turn"
+        return SimpleNamespace(stop_reason=stop, content=blocks)
+
+
+def last_result(messages):
+    """The text of the most recent tool result, as the model would read it."""
+    for message in reversed(messages):
+        if message["role"] == "user" and isinstance(message["content"], list):
+            return "\n".join(str(block["content"]) for block in message["content"])
+    return ""
+
+
+def ref_for(messages, text, kind="O"):
+    """The O, N, L or A reference on the line of the last tool result that contains text."""
+    for line in last_result(messages).splitlines():
+        if text in line:
+            found = re.findall(rf"\b({kind}\d+)\b", line)
+            if found:
+                return found[0]
+    raise AssertionError(f"no {kind} reference for {text!r} in:\n{last_result(messages)}")
 
 
 class FailingExtractor:

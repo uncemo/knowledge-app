@@ -177,6 +177,9 @@ two named things ("Selin is dating Mehmet" gives two things and no fact).
 
 Record only what the entry states. Do not infer, guess or add outside knowledge.
 
+Write facts the way the user would say them about their own life: "Zed called me", "I was \
+at the party". Use "I" and "me" for the user, never "the user".
+
 Matching existing things is the part that matters most. The same person must never end up \
 as two pages. You are shown the existing things that might be mentioned. For every thing in \
 the entry:
