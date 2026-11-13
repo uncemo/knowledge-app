@@ -1,0 +1,456 @@
+"""The entry pipeline.
+
+    convert to text (photo, PDF, link, voice) -> embed -> retrieve candidates
+          -> file the entry (things, facts, tags)
+          -> update the map (every line, by the map model, shown the relevant part)
+
+The models propose; this module decides what is written. Every handle a model returns is
+checked against what it was actually shown, and anything that does not resolve is dropped.
+"""
+
+import asyncio
+import logging
+import uuid
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai import Embedder, Services
+from app.ai.extraction import (
+    ActiveFact,
+    CandidateThing,
+    Extraction,
+    ExtractionContext,
+    Extractor,
+)
+from app.ai.mapping import Mapper
+from app.config import get_settings
+from app.models import (
+    Entry,
+    Fact,
+    Link,
+    Suggestion,
+    Tag,
+    Thing,
+    entry_tags,
+    entry_things,
+    link_tags,
+    thing_tags,
+    utcnow,
+)
+from app.services.mapping import update_map
+from app.services.retrieval import find_by_exact_name, find_candidates
+from app.services.tags import TagBook, link_tags_for
+from app.text import ABOUT, NOT_ABOUT, OWNED_TYPES, name_keys, normalize, normalize_type
+
+log = logging.getLogger(__name__)
+
+# One entry is filed at a time, so two entries naming the same new person cannot both create them.
+_PIPELINE_LOCK = 7_316_001
+_CONTEXT_ROWS = 80
+
+
+async def process_entry(session: AsyncSession, entry_id: uuid.UUID, services: Services) -> Entry:
+    """File one entry. Never raises for a failed entry: it is marked failed with the reason."""
+    entry = await session.get(Entry, entry_id)
+    if entry is None:
+        raise LookupError(f"No entry {entry_id}")
+    entry.status = "processing"
+    entry.error = None
+    entry.attempts = (entry.attempts or 0) + 1
+    await session.commit()
+
+    try:
+        if not (entry.raw_text or "").strip():
+            # Kept as soon as it exists, so a later failure does not mean converting again.
+            entry.raw_text = await _to_text(entry, services)
+            await session.commit()
+        await _file_entry(
+            session, entry, services.embedder, services.extractor, services.mapper
+        )
+        entry.status = "done"
+        entry.processed_at = utcnow()
+        await session.commit()
+    except Exception as exc:  # noqa: BLE001 - whatever went wrong, the entry itself must survive
+        log.exception("Entry %s failed", entry_id)
+        await session.rollback()
+        entry = await session.get(Entry, entry_id)
+        entry.status = "failed"
+        entry.error = f"{type(exc).__name__}: {exc}"[:2000]
+        await session.commit()
+    return entry
+
+
+async def _to_text(entry: Entry, services: Services) -> str:
+    """The text an entry stands for: what a photo shows, what a page says, what was spoken."""
+    converter = services.converter
+    if entry.kind == "text" or converter is None:
+        raise ValueError("Entry has no text")
+    if entry.kind == "link":
+        if not entry.source_url:
+            raise ValueError("Link entry has no address")
+        return await converter.read_link(entry.source_url)
+    if not entry.file_url or services.storage is None:
+        raise ValueError("The original file is not available")
+    data = await services.storage.get(entry.file_url)
+    if entry.kind == "photo":
+        return await converter.read_image(data, entry.media_type or "image/jpeg")
+    if entry.kind == "pdf":
+        return await converter.read_pdf(data)
+    if entry.kind == "voice":
+        return await converter.transcribe(data, entry.media_type or "audio/m4a")
+    raise ValueError(f"Unknown kind of entry: {entry.kind}")
+
+
+def local_date(moment: datetime) -> date:
+    tz_name = get_settings().timezone
+    return moment.astimezone(ZoneInfo(tz_name) if tz_name else None).date()
+
+
+async def _file_entry(
+    session: AsyncSession,
+    entry: Entry,
+    embedder: Embedder,
+    extractor: Extractor,
+    mapper: Mapper,
+) -> None:
+    entry_text = (entry.raw_text or "").strip()
+    if not entry_text:
+        raise ValueError("Entry has no text")
+    today = local_date(entry.created_at)
+
+    (doc_vec,), (query_vec,) = await asyncio.gather(
+        embedder.embed([entry_text], "document"), embedder.embed([entry_text], "query")
+    )
+
+    await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _PIPELINE_LOCK})
+    entry.embedding = doc_vec
+
+    candidates = await find_candidates(
+        session, entry_text, query_vec, get_settings().candidate_limit
+    )
+    me = await ensure_self(session)
+    candidates = [me, *(c for c in candidates if c.id != me.id)]
+    by_handle = {f"C{i}": thing for i, thing in enumerate(candidates, 1)}
+    ctx, facts_by_handle = await _build_context(session, today, entry_text, by_handle)
+    tags = TagBook(session, list((await session.scalars(select(Tag))).all()))
+    ctx.tags = tags.names()
+
+    extraction = await extractor.extract(ctx)
+    mentioned = await _save(
+        session, entry, today, extraction, by_handle, facts_by_handle, tags, embedder
+    )
+
+    await update_map(
+        session, tags, mapper, today, entry, mentioned, query_vec, get_settings().map_limit
+    )
+
+
+async def ensure_self(session: AsyncSession) -> Thing:
+    """My own page. Made the first time it is needed; embedded with the entry's other things."""
+    me = await session.scalar(select(Thing).where(Thing.is_self))
+    if me is None:
+        name = get_settings().owner_name
+        me = Thing(
+            id=uuid.uuid4(),
+            name=name,
+            type="person",
+            summary="The person this map belongs to.",
+            aliases=[],
+            name_keys=name_keys(name),
+            is_self=True,
+        )
+        me.needs_embedding = True  # picked up by the entry's one embedding request
+        session.add(me)
+        await session.flush()
+    return me
+
+
+async def _build_context(
+    session: AsyncSession, today: date, entry_text: str, by_handle: dict[str, Thing]
+) -> tuple[ExtractionContext, dict[str, Fact]]:
+    handle_of = {thing.id: handle for handle, thing in by_handle.items()}
+    names = {thing.id: thing.name for thing in by_handle.values()}
+    facts: list[Fact] = []
+    if handle_of:
+        facts = list(
+            (
+                await session.scalars(
+                    select(Fact)
+                    .where(Fact.ended_at.is_(None), Fact.thing_id.in_(list(handle_of)))
+                    .order_by(Fact.created_at.desc())
+                    .limit(_CONTEXT_ROWS)
+                )
+            ).all()
+        )
+    facts_by_handle = {f"F{i}": fact for i, fact in enumerate(facts, 1)}
+    ctx = ExtractionContext(
+        today=today,
+        entry_text=entry_text,
+        candidates=[
+            CandidateThing(handle, t.name, t.type, list(t.aliases), t.summary, t.is_self)
+            for handle, t in by_handle.items()
+        ],
+        facts=[
+            ActiveFact(handle, f"{names[fact.thing_id]} ({handle_of[fact.thing_id]})", fact.text)
+            for handle, fact in facts_by_handle.items()
+        ],
+    )
+    return ctx, facts_by_handle
+
+
+async def _save(
+    session: AsyncSession,
+    entry: Entry,
+    today: date,
+    extraction: Extraction,
+    by_handle: dict[str, Thing],
+    facts_by_handle: dict[str, Fact],
+    tags: TagBook,
+    embedder: Embedder,
+) -> list[Thing]:
+    """Write what was extracted. Returns the things the entry mentions."""
+    by_ref: dict[str, Thing] = {}
+    new_in_entry: dict[tuple[str, str], Thing] = {}
+    created: set[uuid.UUID] = set()
+    to_embed: dict[uuid.UUID, Thing] = {}
+    possible_duplicates: list[tuple[Thing, Thing, str]] = []
+    thing_tag_rows: set[tuple[uuid.UUID, uuid.UUID]] = set()
+
+    # ---- things ----
+    for item in extraction.things:
+        name = " ".join(item.name.split())
+        if not name:
+            continue
+        aliases = _clean_aliases(item.aliases, name)
+        kind = normalize_type(item.type)
+        summary = (item.summary or "").strip() or None
+
+        thing = by_handle.get(item.existing or "")
+        if thing is None:
+            thing = new_in_entry.get((kind, normalize(name)))
+
+        if thing is None:
+            # The model says this is new. Check that claim before making a page.
+            unsure_about = by_handle.get(item.possible_duplicate_of or "")
+            same_name = await find_by_exact_name(session, name)
+            thing = Thing(
+                id=uuid.uuid4(),
+                name=name,
+                type=kind,
+                summary=summary,
+                aliases=aliases,
+                name_keys=name_keys(name, aliases),
+            )
+            session.add(thing)
+            new_in_entry[(kind, normalize(name))] = thing
+            created.add(thing.id)
+            to_embed[thing.id] = thing
+            if unsure_about is not None:
+                possible_duplicates.append((thing, unsure_about, "The AI was not sure."))
+            for other in same_name[:3]:
+                if unsure_about is None or other.id != unsure_about.id:
+                    possible_duplicates.append((thing, other, "They have the same name."))
+        else:
+            changed = False
+            known = set(thing.name_keys)
+            for alias in [name, *aliases]:
+                if normalize(alias) and normalize(alias) not in known:
+                    thing.aliases = [*thing.aliases, alias]
+                    known.add(normalize(alias))
+                    changed = True
+            if summary and not thing.summary:
+                thing.summary = summary
+                changed = True
+            if changed:
+                thing.name_keys = name_keys(thing.name, thing.aliases)
+                to_embed[thing.id] = thing
+
+        by_ref[item.ref] = thing
+        for tag in await tags.resolve(item.tags):
+            thing_tag_rows.add((thing.id, tag.id))
+
+    await session.flush()
+
+    # ---- embeddings for new and changed things (one request for all of them) ----
+    for thing in by_handle.values():
+        if getattr(thing, "needs_embedding", False) and thing.id not in to_embed:
+            to_embed[thing.id] = thing
+    if to_embed:
+        things = list(to_embed.values())
+        vectors = await embedder.embed([thing_embedding_text(t) for t in things], "document")
+        for thing, vector in zip(things, vectors, strict=True):
+            thing.embedding = vector
+            thing.needs_embedding = False
+
+    # ---- what people said and think ----
+    # A quote has one line, from whoever said it. An opinion has one from whoever holds it,
+    # plus one to each thing it is about. These are made here, not left to the map model.
+    link_tag_rows: set[tuple[uuid.UUID, uuid.UUID]] = set()
+
+    async def join(source: Thing, target: Thing, relation: str, raw_tags: list[str]) -> None:
+        already = await session.scalar(
+            select(Link.id)
+            .where(
+                Link.ended_at.is_(None),
+                or_(
+                    (Link.source_thing_id == source.id) & (Link.target_thing_id == target.id),
+                    (Link.source_thing_id == target.id) & (Link.target_thing_id == source.id),
+                ),
+            )
+            .limit(1)
+        )
+        if already is not None:
+            return
+        link = Link(
+            id=uuid.uuid4(),
+            source_thing_id=source.id,
+            target_thing_id=target.id,
+            relation=relation,
+            entry_id=entry.id,
+            origin="ai",
+        )
+        session.add(link)
+        await session.flush()
+        # The line carries the same subject tags as the thing said or thought.
+        for tag in await link_tags_for(tags, raw_tags, relation):
+            link_tag_rows.add((link.id, tag.id))
+
+    for item in extraction.things:
+        owned = by_ref.get(item.ref)
+        if owned is None or owned.type not in OWNED_TYPES:
+            continue
+        person = by_ref.get(item.said_by or "")
+        if person is not None and person.type == "person" and person.id != owned.id:
+            owner_line = await session.scalar(
+                select(Link.id)
+                .where(
+                    Link.target_thing_id == owned.id,
+                    Link.relation == OWNED_TYPES[owned.type],
+                    Link.ended_at.is_(None),
+                )
+                .limit(1)
+            )
+            if owner_line is None:
+                await join(person, owned, OWNED_TYPES[owned.type], item.tags)
+        if owned.type == "opinion":
+            for ref in item.about:
+                subject = by_ref.get(ref)
+                if subject is None or subject.id == owned.id or subject.type in NOT_ABOUT:
+                    continue
+                await join(owned, subject, ABOUT, item.tags)
+
+    # ---- facts ----
+    for item in extraction.facts:
+        thing = by_ref.get(item.thing)
+        fact_text = " ".join(item.text.split())
+        if thing is None or not fact_text:
+            continue
+        already = await session.scalar(
+            select(Fact.id).where(
+                Fact.thing_id == thing.id,
+                Fact.ended_at.is_(None),
+                func.lower(Fact.text) == fact_text.lower(),
+            )
+        )
+        if already is None:
+            session.add(
+                Fact(
+                    thing_id=thing.id,
+                    text=fact_text,
+                    started_at=_parse_date(item.started_on),
+                    entry_id=entry.id,
+                    # What a saved page says is the web's claim, not mine.
+                    origin="web" if entry.kind == "link" else "user",
+                    source_url=entry.source_url if entry.kind == "link" else None,
+                )
+            )
+            await session.flush()
+
+    # ---- history: end what is no longer true, never delete ----
+    for item in extraction.ended_facts:
+        fact = facts_by_handle.get(item.fact)
+        if fact is not None and fact.ended_at is None:
+            fact.ended_at = _parse_date(item.ended_on) or today
+            fact.ended_by_entry_id = entry.id
+
+    # ---- tags and mentions ----
+    entry_tag_rows = {(entry.id, tag.id) for tag in await tags.resolve(extraction.entry_tags)}
+    await session.flush()
+    await _insert_pairs(session, thing_tags, ("thing_id", "tag_id"), thing_tag_rows)
+    await _insert_pairs(session, entry_tags, ("entry_id", "tag_id"), entry_tag_rows)
+    await _insert_pairs(session, link_tags, ("link_id", "tag_id"), link_tag_rows)
+
+    mentioned = {thing.id: thing for thing in by_ref.values()}
+    if mentioned:
+        await session.execute(
+            insert(entry_things)
+            .values(
+                [
+                    {"entry_id": entry.id, "thing_id": tid, "created": tid in created}
+                    for tid in mentioned
+                ]
+            )
+            .on_conflict_do_nothing()
+        )
+
+    # ---- possible duplicates go to the user, not into the graph ----
+    for new, other, reason in possible_duplicates:
+        first, second = sorted([str(new.id), str(other.id)])
+        await session.execute(
+            insert(Suggestion)
+            .values(
+                id=uuid.uuid4(),
+                kind="duplicate",
+                title=f'Is "{new.name}" the same as "{other.name}"?',
+                body=reason,
+                payload={"thing_ids": [str(new.id), str(other.id)]},
+                source_entry_ids=[entry.id],
+                source_thing_ids=[new.id, other.id],
+                status="pending",
+                dedupe_key=f"duplicate:{first}:{second}",
+            )
+            .on_conflict_do_nothing(index_elements=["dedupe_key"])
+        )
+
+    return list(mentioned.values())
+
+
+def thing_embedding_text(thing: Thing) -> str:
+    parts = [f"{thing.name} ({thing.type})"]
+    if thing.aliases:
+        parts.append("also known as " + ", ".join(thing.aliases))
+    if thing.summary:
+        parts.append(thing.summary)
+    return ". ".join(parts)
+
+
+def _clean_aliases(aliases: list[str], name: str) -> list[str]:
+    seen = {normalize(name)}
+    out = []
+    for alias in aliases:
+        alias = " ".join(alias.split())
+        key = normalize(alias)
+        if key and key not in seen:
+            seen.add(key)
+            out.append(alias)
+    return out
+
+
+def _parse_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value.strip()[:10])
+    except ValueError:
+        return None
+
+
+async def _insert_pairs(session: AsyncSession, table, columns: tuple[str, str], rows: set) -> None:
+    if rows:
+        await session.execute(
+            insert(table).values([dict(zip(columns, row)) for row in rows]).on_conflict_do_nothing()
+        )

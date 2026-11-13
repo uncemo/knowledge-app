@@ -1,0 +1,88 @@
+"""One way of asking Claude for structured output, shared by every role."""
+
+from typing import TypeVar
+
+from anthropic import AsyncAnthropic
+from pydantic import BaseModel
+
+T = TypeVar("T", bound=BaseModel)
+
+# Models whose safety classifiers can decline a request. For these the API is asked to
+# re-run a declined request on a fallback model instead of failing the entry.
+_FALLBACK_MODELS = ("claude-fable-5", "claude-opus-5", "claude-sonnet-5-5")
+_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+
+class ModelError(RuntimeError):
+    pass
+
+
+def _fallback_args(model: str) -> dict:
+    if model.startswith(_FALLBACK_MODELS):
+        return {"betas": [_FALLBACK_BETA], "fallbacks": "default"}
+    return {}
+
+
+def _check_finished(response) -> None:
+    if response.stop_reason == "refusal":
+        raise ModelError("The model declined this request.")
+    if response.stop_reason == "max_tokens":
+        raise ModelError("The answer was longer than fits in one response.")
+
+
+async def ask_structured(
+    client: AsyncAnthropic, model: str, system: str, user: str, schema: type[T], max_tokens: int
+) -> T:
+    response = await client.beta.messages.parse(
+        model=model,
+        max_tokens=max_tokens,
+        system=system,
+        messages=[{"role": "user", "content": user}],
+        output_format=schema,
+        **_fallback_args(model),
+    )
+    _check_finished(response)
+    if response.parsed_output is None:
+        raise ModelError("The model returned no structured output.")
+    return response.parsed_output
+
+
+async def ask_text(
+    client: AsyncAnthropic,
+    model: str,
+    content,
+    max_tokens: int,
+    system: str | None = None,
+    tools: list[dict] | None = None,
+) -> str:
+    """One question, one text answer. Server tools (web fetch) are allowed to run to the end."""
+    messages = [{"role": "user", "content": content}]
+    kwargs: dict = {"model": model, "max_tokens": max_tokens, **_fallback_args(model)}
+    if system:
+        kwargs["system"] = system
+    if tools:
+        kwargs["tools"] = tools
+
+    for _ in range(4):
+        response = await client.beta.messages.create(messages=messages, **kwargs)
+        if response.stop_reason != "pause_turn":
+            break
+        # A long server-tool turn paused: send it back unchanged and the server resumes it.
+        messages = [messages[0], {"role": "assistant", "content": response.content}]
+    else:
+        raise ModelError("The model did not finish.")
+    _check_finished(response)
+
+    text: list[str] = []
+    for block in response.content:
+        if block.type == "text":
+            text.append(block.text)
+            continue
+        text.clear()  # words before a tool call are narration, not the answer
+        result = getattr(block, "content", None)
+        if block.type.endswith("_tool_result") and str(getattr(result, "type", "")).endswith("error"):
+            raise ModelError(f"Could not read the page ({getattr(result, 'error_code', 'error')}).")
+    answer = "".join(text).strip()
+    if not answer:
+        raise ModelError("The model returned no text.")
+    return answer

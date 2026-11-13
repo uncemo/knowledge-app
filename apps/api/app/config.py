@@ -1,0 +1,91 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+EMBEDDING_DIM = 1024  # fixed by the vector(1024) columns in migrations/0001_init.sql
+DEV_API_TOKEN = "dev-token-change-me"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    environment: Literal["development", "production"] = "development"
+
+    database_url: str = "postgresql+asyncpg://localhost/knowledge"
+
+    # Single user: one bearer token protects every endpoint.
+    api_token: str = DEV_API_TOKEN
+
+    # Left empty, the SDKs fall back to their own lookup (ANTHROPIC_API_KEY / VOYAGE_API_KEY env).
+    anthropic_api_key: str = ""
+    voyage_api_key: str = ""
+
+    # Three roles, three models:
+    #   map        draws and updates every line, shown the part of the map relevant to each entry
+    #   extraction files each entry: things, facts, tags
+    #   ask        answers questions over the map (M3)
+    map_model: str = "claude-fable-5-2"
+    extraction_model: str = "claude-opus-5-5"
+    ask_model: str = "claude-sonnet-5-5"
+    # Reads photos, scanned PDFs and web pages into text before filing.
+    reader_model: str = "claude-sonnet-5-5"
+    embedding_model: str = "voyage-4"
+
+    # Voice notes: any OpenAI-compatible transcription endpoint. Off until the key is set.
+    transcribe_api_key: str = ""
+    transcribe_url: str = "https://api.openai.com/v1/audio/transcriptions"
+    transcribe_model: str = "gpt-4o-mini-transcribe"
+
+    # Original files (photos, audio, PDFs). Hosted: a private Supabase Storage bucket.
+    # Without these, development uses the local folder below and production refuses files.
+    storage_url: str = ""
+    storage_key: str = ""
+    storage_bucket: str = "entries"
+    storage_dir: str = "./files"
+    max_upload_mb: int = 25
+
+    # What my own page is called. "I", "me" and "my" in entries point to it.
+    owner_name: str = "Me"
+
+    # IANA name, e.g. "Europe/London". Decides what "today" means for an entry.
+    # Empty = the machine's local timezone.
+    timezone: str = ""
+
+    # The server retries waiting and failed entries by itself: how often, and how many tries each.
+    retry_minutes: int = 5
+    max_attempts: int = 5
+
+    # How many existing things are shown to the model for matching.
+    candidate_limit: int = 25
+
+    # How many things the map model is shown per entry (the relevant part of the map).
+    map_limit: int = 60
+
+    @property
+    def ai_configured(self) -> bool:
+        """Both AI keys are present. Without them entries wait instead of failing."""
+        return bool(self.anthropic_api_key and self.voyage_api_key)
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment == "production"
+
+    @model_validator(mode="after")
+    def _refuse_unsafe_production(self) -> "Settings":
+        if not self.is_production:
+            return self
+        problems = []
+        if self.api_token == DEV_API_TOKEN or len(self.api_token) < 32:
+            problems.append("API_TOKEN must be a long random secret (32+ characters)")
+        if "localhost" in self.database_url:
+            problems.append("DATABASE_URL still points at the local default")
+        if problems:
+            raise ValueError("Unsafe production config: " + "; ".join(problems))
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

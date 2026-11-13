@@ -1,0 +1,155 @@
+"""Stand-ins for the AI services, so tests never call a real model."""
+
+import hashlib
+import math
+from collections.abc import Callable
+
+from app.ai.extraction import (
+    EndedFact,
+    ExtractedFact,
+    ExtractedThing,
+    Extraction,
+    ExtractionContext,
+)
+from app.config import EMBEDDING_DIM
+from app.ai.mapping import ChangedLine, MapContext, MapUpdate, NewLine
+from app.text import normalize
+
+
+class FakeEmbedder:
+    """Deterministic embeddings from character trigrams: similar spelling, similar vector."""
+
+    def __init__(self):
+        self.calls: list[tuple[list[str], str]] = []
+
+    async def embed(self, texts, input_type):
+        self.calls.append((list(texts), input_type))
+        return [self._vector(t) for t in texts]
+
+    @staticmethod
+    def _vector(text: str) -> list[float]:
+        vec = [0.0] * EMBEDDING_DIM
+        padded = f"  {normalize(text)}  "
+        for i in range(len(padded) - 2):
+            digest = hashlib.md5(padded[i : i + 3].encode()).digest()
+            vec[int.from_bytes(digest[:4], "big") % EMBEDDING_DIM] += 1.0
+        norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+        return [v / norm for v in vec]
+
+
+class ScriptedExtractor:
+    """Returns whatever the test's function builds from the context it was shown."""
+
+    def __init__(self, script: Callable[[ExtractionContext], Extraction]):
+        self._script = script
+        self.calls: list[ExtractionContext] = []
+
+    async def extract(self, ctx: ExtractionContext) -> Extraction:
+        self.calls.append(ctx)
+        return self._script(ctx)
+
+
+class ScriptedMapper:
+    """Returns the test's map update. With no script it proposes nothing."""
+
+    def __init__(self, script: Callable[[MapContext], MapUpdate] | None = None):
+        self._script = script
+        self.calls: list[MapContext] = []
+
+    async def update(self, ctx: MapContext) -> MapUpdate:
+        self.calls.append(ctx)
+        return self._script(ctx) if self._script else map_update()
+
+
+def t(ctx: MapContext, name: str) -> str:
+    """Handle of a thing in the map, as the map model sees it."""
+    return next(thing.handle for thing in ctx.things if thing.name == name)
+
+
+def ln(ctx: MapContext, relation: str) -> str:
+    """Handle of a line in the map."""
+    return next(line.handle for line in ctx.lines if line.relation == relation)
+
+
+def new_line(source, relation, target, tags=("misc",), reason="Because."):
+    return NewLine(source=source, target=target, relation=relation, tags=list(tags), reason=reason)
+
+
+def changed_line(line, relation, tags=("misc",), reason="It changed."):
+    return ChangedLine(line=line, relation=relation, tags=list(tags), reason=reason)
+
+
+def map_update(new=(), changed=()):
+    return MapUpdate(new_lines=list(new), changed_lines=list(changed))
+
+
+class FakeConverter:
+    """Pretends to read files and pages. Records what it was given."""
+
+    def __init__(self, can_transcribe=True, fail=False):
+        self.can_transcribe = can_transcribe
+        self.fail = fail
+        self.calls: list[tuple] = []
+
+    def _answer(self, kind, *args):
+        self.calls.append((kind, *args))
+        if self.fail:
+            raise RuntimeError("reader unavailable")
+        return f"text from {kind}"
+
+    async def read_image(self, data, media_type):
+        return self._answer("image", data, media_type)
+
+    async def read_pdf(self, data):
+        return self._answer("pdf", data)
+
+    async def read_link(self, url):
+        return self._answer("link", url)
+
+    async def transcribe(self, data, media_type):
+        return self._answer("voice", data, media_type)
+
+
+class FailingExtractor:
+    async def extract(self, ctx):
+        raise RuntimeError("model unavailable")
+
+
+def candidate(ctx: ExtractionContext, name: str) -> str | None:
+    """Handle of the candidate with this name, as the model would see it."""
+    return next((c.handle for c in ctx.candidates if c.name == name), None)
+
+
+def fact_handle(ctx: ExtractionContext, contains: str) -> str | None:
+    return next((f.handle for f in ctx.facts if contains in f.text), None)
+
+
+def thing(
+    ref, name, type="person", existing=None, unsure=None, aliases=(), summary=None, tags=(),
+    by=None, about=(),
+):  # fmt: skip
+    return ExtractedThing(
+        ref=ref,
+        existing=existing,
+        possible_duplicate_of=unsure,
+        name=name,
+        type=type,
+        aliases=list(aliases),
+        summary=summary,
+        said_by=by,
+        about=list(about),
+        tags=list(tags),
+    )
+
+
+def fact(thing_ref, text, started_on=None):
+    return ExtractedFact(thing=thing_ref, text=text, started_on=started_on)
+
+
+def extraction(things=(), facts=(), ended_facts=(), entry_tags=()):
+    return Extraction(
+        things=list(things),
+        facts=list(facts),
+        ended_facts=[EndedFact(fact=h, ended_on=d) for h, d in ended_facts],
+        entry_tags=list(entry_tags),
+    )

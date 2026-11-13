@@ -1,0 +1,3 @@
+-- An object can be anything: a person, an event, an item, a day, a company, a quote...
+-- The type is no longer limited to a fixed list.
+ALTER TABLE things DROP CONSTRAINT things_type_check;

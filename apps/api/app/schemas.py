@@ -1,0 +1,95 @@
+import uuid
+from datetime import date, datetime
+
+from pydantic import BaseModel, Field
+
+
+class CaptureIn(BaseModel):
+    """Either some text or a link."""
+
+    text: str | None = Field(default=None, max_length=50_000)
+    url: str | None = Field(default=None, max_length=2_000)
+
+
+class ThingRef(BaseModel):
+    id: uuid.UUID
+    name: str
+    type: str
+    created: bool = False  # true when this entry made the page
+
+
+class LinkOut(BaseModel):
+    id: uuid.UUID
+    source: ThingRef
+    relation: str
+    target: ThingRef
+    note: str | None
+    started_at: date | None
+    ended_at: date | None
+    was: str | None = None  # what the line said before it changed, e.g. "dating"
+    tags: list[str] = []
+
+
+class FactOut(BaseModel):
+    id: uuid.UUID
+    thing: ThingRef
+    text: str
+    started_at: date | None
+    ended_at: date | None
+    origin: str = "user"  # 'web' = from a saved link, not something I said
+    source_url: str | None = None
+    entry_id: uuid.UUID | None = None
+
+
+class SuggestionOut(BaseModel):
+    id: uuid.UUID
+    kind: str
+    title: str
+    body: str | None
+    status: str
+
+
+class EntryOut(BaseModel):
+    id: uuid.UUID
+    kind: str
+    raw_text: str | None
+    source_url: str | None = None
+    has_file: bool = False
+    status: str
+    error: str | None
+    attempts: int = 0
+    created_at: datetime
+
+
+class EntryDetail(EntryOut):
+    """An entry plus everything the AI filed from it."""
+
+    things: list[ThingRef] = []
+    links: list[LinkOut] = []
+    facts: list[FactOut] = []
+    ended_links: list[LinkOut] = []
+    ended_facts: list[FactOut] = []
+    tags: list[str] = []
+    thing_tags: dict[str, list[str]] = {}  # thing name -> tags
+    suggestions: list[SuggestionOut] = []
+
+
+class ThingSummary(BaseModel):
+    id: uuid.UUID
+    name: str
+    type: str
+    summary: str | None
+    aliases: list[str] = []
+    is_self: bool = False
+    tags: list[str] = []
+
+
+class ThingProfile(ThingSummary):
+    """Everything known about one person, company, event, idea or place."""
+
+    created_at: datetime
+    facts: list[FactOut] = []
+    past_facts: list[FactOut] = []
+    lines: list[LinkOut] = []
+    past_lines: list[LinkOut] = []
+    entries: list[EntryOut] = []  # the notes, photos and files it came from, newest first

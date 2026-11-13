@@ -1,0 +1,119 @@
+import asyncio
+import os
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.pool import NullPool
+
+from app.config import get_settings
+from app.db import get_db, make_engine
+from app.main import app
+from app.migrate import apply_migrations, ensure_database
+from app.models import Entry
+from app.routers.entries import get_entry_runner
+from app.services.entries import entry_detail
+from app.services.pipeline import process_entry
+from app.ai import Services, get_converter, get_storage
+from app.storage import LocalStorage
+from tests.fakes import FakeConverter, FakeEmbedder, ScriptedMapper
+
+# Tests need a real Postgres with pgvector (matching is done in SQL). They use their own database.
+TEST_DATABASE_URL = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql+asyncpg://localhost/knowledge_test"
+)
+
+
+@pytest.fixture(scope="session")
+def _schema():
+    async def setup():
+        await ensure_database(TEST_DATABASE_URL)
+        await apply_migrations(TEST_DATABASE_URL)
+
+    asyncio.run(setup())
+
+
+@pytest.fixture
+async def session_factory(_schema):
+    engine = make_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("TRUNCATE entries, things, links, facts, tags, suggestions CASCADE")
+        )
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+@pytest.fixture
+async def db(session_factory):
+    async with session_factory() as session:
+        yield session
+
+
+@pytest.fixture
+def embedder():
+    return FakeEmbedder()
+
+
+@pytest.fixture
+def converter():
+    return FakeConverter()
+
+
+@pytest.fixture
+def storage(tmp_path):
+    return LocalStorage(tmp_path / "files")
+
+
+@pytest.fixture
+def services(embedder, converter, storage):
+    """Build the pipeline's services around a given extractor and mapper."""
+
+    def _services(extractor, mapper=None):
+        return Services(embedder, extractor, mapper or ScriptedMapper(), converter, storage)
+
+    return _services
+
+
+@pytest.fixture
+def add(db, services):
+    """Capture one entry and file it with the given extractor. Returns what was filed."""
+
+    async def _add(entry_text, extractor, mapper=None):
+        entry = Entry(kind="text", raw_text=entry_text)
+        db.add(entry)
+        await db.commit()
+        entry = await process_entry(db, entry.id, services(extractor, mapper))
+        return await entry_detail(db, entry)
+
+    return _add
+
+
+@pytest.fixture
+async def client(session_factory, services, converter, storage):
+    """API client with a valid token. Set client.extractor before capturing."""
+
+    async def override_db():
+        async with session_factory() as session:
+            yield session
+
+    holder = {}
+
+    def override_runner():
+        async def run(entry_id):
+            async with session_factory() as session:
+                await process_entry(session, entry_id, services(holder["extractor"]))
+
+        return run
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_entry_runner] = override_runner
+    app.dependency_overrides[get_converter] = lambda: converter
+    app.dependency_overrides[get_storage] = lambda: storage
+    transport = ASGITransport(app=app)
+    headers = {"Authorization": f"Bearer {get_settings().api_token}"}
+    async with AsyncClient(transport=transport, base_url="http://test", headers=headers) as c:
+        c.set_extractor = lambda extractor: holder.__setitem__("extractor", extractor)
+        yield c
+    app.dependency_overrides.clear()
