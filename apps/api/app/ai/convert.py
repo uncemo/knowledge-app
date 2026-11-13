@@ -37,7 +37,8 @@ briefly what the image is (a whiteboard, a chat screenshot, a business card, a b
 photo of a place) and anything it shows that the text alone does not. For a chat screenshot, \
 keep who said what.
 
-Write only the note."""
+Write only the note, as plain text: no headings, no labels like "Transcription", no \
+markdown."""
 
 PDF_PROMPT = """\
 This document was saved to a personal knowledge base and is a scan, so its text could not \
