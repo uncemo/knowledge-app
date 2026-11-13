@@ -116,9 +116,11 @@ meaningless line is worse than none.
 two things relate to each other directly.
 
 Some lines are made for you before you see the map, and you must not add to them:
-- A talk is anything someone said. It is already joined to the people in it and to its \
-day. Never draw a line to or from a talk, and do not turn what was said into a line \
-between the people involved.
+- A talk is anything someone said. It is already joined to the people in it, to its day, \
+and usually to what it was about. You may add a line from a talk to another thing it was \
+about (talk -> about -> thing): a company, an idea, an event, a person who was discussed. \
+Never to a day, an opinion or another talk. Do not turn what was said into a line between \
+the people involved.
 - A day is joined only to the event or talk that happened on it. Never join a day to a \
 person or anything else. Events already have their day when the note gave one; add \
 event -> on -> day only if it is missing.

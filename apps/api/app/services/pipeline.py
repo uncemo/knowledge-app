@@ -50,6 +50,7 @@ from app.text import (
     CAN_TALK,
     FILE_RELATIONS,
     HAS_A_DAY,
+    HAS_ABOUT,
     NOT_ABOUT,
     ON_DAY,
     THINKS,
@@ -331,8 +332,9 @@ async def _save(
             thing.needs_embedding = False
 
     # ---- lines the code draws itself, the same way every time ----
-    #   opinion   me -> thinks -> it, and it -> about -> each thing it is about
+    #   opinion   me -> thinks -> it
     #   talk      everyone in it -> took part in -> it
+    #   talk or opinion -> about -> each thing it is about
     #   talk or event -> on -> its day
     #   photo or PDF -> shows / mentions -> each main object in it
     link_tag_rows: set[tuple[uuid.UUID, uuid.UUID]] = set()
@@ -381,17 +383,20 @@ async def _save(
             continue
         if thing.type == "opinion":
             await join(me, thing, THINKS, item.tags or ["opinions"])
-            for ref in item.about:
-                subject = by_ref.get(ref)
-                if subject is None or subject.id == thing.id or subject.type in NOT_ABOUT:
-                    continue
-                await join(thing, subject, ABOUT, item.tags or ["opinions"])
         elif thing.type == "talk":
             for ref in item.people:
                 person = by_ref.get(ref)
                 if person is None or person.id == thing.id or person.type not in CAN_TALK:
                     continue
                 await join(person, thing, TOOK_PART, item.tags or ["talks"])
+        if thing.type in HAS_ABOUT:
+            # From the people who said or think it, through it, on to what it is about.
+            # Someone who is already in the talk is not also listed as its subject.
+            for ref in item.about:
+                subject = by_ref.get(ref)
+                if subject is None or subject.id == thing.id or subject.type in NOT_ABOUT:
+                    continue
+                await join(thing, subject, ABOUT, item.tags or [f"{thing.type}s"])
         if thing.type in HAS_A_DAY and item.day:
             day = by_ref.get(item.day)
             if day is not None and day.type == "day" and not await has_a_day(thing):

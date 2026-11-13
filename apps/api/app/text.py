@@ -123,12 +123,14 @@ def is_main(type_: str) -> bool:
 
 # ---- The lines the code draws itself, the same way every time ----
 THINKS = "thinks"            # me or the agent -> opinion
-ABOUT = "about"              # opinion -> what it is about
+ABOUT = "about"              # talk or opinion -> what it is about
 TOOK_PART = "took part in"   # person or company -> talk
 ON_DAY = "on"                # event or talk -> day
 FILE_RELATIONS = {"photo": "shows", "pdf": "mentions"}  # file -> main object
 
-# An opinion is never joined to these.
+# What is said or thought points on to what it is about.
+HAS_ABOUT = ("talk", "opinion")
+# ...but never to one of these.
 NOT_ABOUT = ("talk", "opinion", "day")
 # Who can be in a talk.
 CAN_TALK = ("person", "company")

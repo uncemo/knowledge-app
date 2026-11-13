@@ -378,7 +378,7 @@ async def test_one_sentence_can_hold_many_objects_of_any_kind(db, add, client):
     assert [d["name"] for d in days] == ["2026-11-14"]
 
 
-async def test_anything_someone_said_is_a_talk_joined_to_who_was_in_it_and_its_day(db, add):
+async def test_a_talk_runs_from_who_said_it_to_what_it_is_about(db, add, client):
     said = ScriptedExtractor(
         lambda ctx: extraction(
             things=[
@@ -387,8 +387,10 @@ async def test_anything_someone_said_is_a_talk_joined_to_who_was_in_it_and_its_d
                 thing("n", "Nimbus", type="company", existing=candidate(ctx, "Nimbus")),
                 thing("d", "2026-11-12", type="day", existing=candidate(ctx, "2026-11-12")),
                 thing("t", "Talk with Zed on 2026-11-12", type="Quote", people=["z", "me", "d", "ghost"],
-                      day="d", existing=candidate(ctx, "Talk with Zed on 2026-11-12"),
+                      day="d", about=["n", "z", "d", "ghost"],
+                      existing=candidate(ctx, "Talk with Zed on 2026-11-12"),
                       tags=["job", "career"]),
+                thing("r", "Rent app", type="idea", existing=candidate(ctx, "Rent app")),
             ],
             facts=[fact("t", "Zed said he is thinking of quitting his job at Nimbus")],
         )
@@ -399,8 +401,9 @@ async def test_anything_someone_said_is_a_talk_joined_to_who_was_in_it_and_its_d
         return map_update(
             new=[
                 new_line(t(ctx, "Zed"), "works at", t(ctx, "Nimbus"), tags=["work"]),
-                new_line(talk, "about job at", t(ctx, "Nimbus")),  # not wanted
-                new_line(t(ctx, "Nimbus"), "mentioned in", talk),  # not wanted
+                new_line(talk, "about job at", t(ctx, "Nimbus")),  # already joined
+                new_line(t(ctx, "Rent app"), "came up in", talk, tags=["ideas"]),  # turned round
+                new_line(talk, "happened on", t(ctx, "2026-11-12")),  # its day is already set
                 new_line(t(ctx, "Zed"), "told me on", t(ctx, "2026-11-12")),  # a day is not for people
             ]
         )
@@ -412,6 +415,9 @@ async def test_anything_someone_said_is_a_talk_joined_to_who_was_in_it_and_its_d
 
     expected = [
         ("Me", "took part in", "Talk with Zed on 2026-11-12", ["career", "job"]),
+        # From the people who said it, through the talk, on to what it was about.
+        ("Talk with Zed on 2026-11-12", "about", "Nimbus", ["career", "job"]),
+        ("Talk with Zed on 2026-11-12", "about", "Rent app", ["career", "ideas", "job"]),
         ("Talk with Zed on 2026-11-12", "on", "2026-11-12", ["dates"]),
         ("Zed", "took part in", "Talk with Zed on 2026-11-12", ["career", "job"]),
         ("Zed", "works at", "Nimbus", ["work"]),
@@ -420,6 +426,13 @@ async def test_anything_someone_said_is_a_talk_joined_to_who_was_in_it_and_its_d
 
     await add(text, said, ScriptedMapper(eager))  # the same talk again adds nothing
     assert sorted(await lines(db)) == expected
+
+    # So the talk shows on the company's page as well as on Zed's.
+    [nimbus] = (await client.get("/things", params={"q": "nimbus"})).json()
+    page = (await client.get(f"/things/{nimbus['id']}")).json()
+    assert [(x["name"], x["relation"], x["day"]) for x in page["talks"]] == [
+        ("Talk with Zed on 2026-11-12", "about", "2026-11-12")
+    ]
 
 
 async def test_my_opinion_is_held_by_me_and_joined_to_what_it_is_about(db, add):

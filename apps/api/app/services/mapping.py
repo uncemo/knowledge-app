@@ -5,9 +5,8 @@ add and lines to change. This module picks that part, checks what comes back and
 Two rules hold whatever the model says:
   - a line is never deleted: a changed line is ended and a new one takes its place
   - every line has at least one tag
-A talk is joined only to the people in it and to its day, and those lines are made when
-the entry is filed (pipeline.py), never here. An opinion has its holder's line made the same
-way, and may also be joined here to the things it is about. A day is only ever joined to
+A talk has its people and its day, and an opinion its holder, joined when the entry is
+filed (pipeline.py), never here. Either may also be joined here to the things it is about. A day is only ever joined to
 an event or a talk. The agent may record opinions of its own.
 A thing may have no lines at all. Unconnected things keep being shown to the model, so
 they get connected once something related arrives.
@@ -34,7 +33,7 @@ from app.ai import Embedder
 from app.ai.mapping import MapContext, MapLine, Mapper, MapThing
 from app.models import Entry, Fact, Link, Tag, Thing, link_tags, thing_tags
 from app.services.tags import TagBook, link_tags_for
-from app.text import ABOUT, NOT_ABOUT, THINKS, name_keys, normalize
+from app.text import ABOUT, HAS_ABOUT, NOT_ABOUT, THINKS, name_keys, normalize
 
 FACTS_PER_THING = 12
 
@@ -353,13 +352,11 @@ async def update_map(
         if source is None or target is None or source.id == target.id or not relation:
             continue
         line_tags = list(line.tags)
-        if "talk" in (source.type, target.type):
-            # A talk is joined to the people in it and to its day, and those lines are
-            # made when the entry is filed. Nothing else may be attached to it.
-            continue
-        if "opinion" in (source.type, target.type):
-            # An opinion may also be joined to what it is about: opinion -> about -> thing.
-            opinion, subject = (source, target) if source.type == "opinion" else (target, source)
+        if source.type in HAS_ABOUT or target.type in HAS_ABOUT:
+            # A talk or an opinion already has its people (and day), made when the entry is
+            # filed. The only line that may be added is to what it is about:
+            # talk -> about -> thing, opinion -> about -> thing.
+            opinion, subject = (source, target) if source.type in HAS_ABOUT else (target, source)
             if subject.type in NOT_ABOUT:
                 continue
             joined = await session.scalar(
@@ -374,7 +371,7 @@ async def update_map(
                 .limit(1)
             )
             if joined is not None:
-                continue  # already joined, for instance to whoever holds it
+                continue  # already joined, for instance to someone who was in it
             source, target, relation = opinion, subject, ABOUT
             line_tags = [*line_tags, *thing_tag_names.get(opinion.id, [])]
         if "day" in (source.type, target.type):

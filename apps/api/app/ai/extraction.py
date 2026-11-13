@@ -55,8 +55,8 @@ class ExtractedThing(BaseModel):
     )
     about: list[str] = Field(
         description=(
-            "Only for an opinion: the refs of the things it is about (the person, company, "
-            "idea, event it judges). Empty for every other kind of object."
+            "Only for a talk or an opinion: the refs of the things it is about (the person, "
+            "company, idea or event concerned). Empty for every other kind of object."
         )
     )
     tags: list[str]
@@ -145,9 +145,11 @@ all count, whether the entry gives the exact words or only reports them ("Zed to
 is thinking of quitting", "Quill said: never trust a quiet room"). Name a talk "Talk with \
 <the other people>" followed by " on <YYYY-MM-DD>" when the day is known, never including \
 the user's own name, so the same conversation is always the same object. List everyone in \
-it under people, the user included if they were part of it. What was said goes on the talk \
-as facts, one per thing said, each naming who said it ("Zed said he is thinking of \
-quitting his job at Nimbus").
+it under people, the user included if they were part of it. List what the talk was about \
+under about: the companies, ideas, events and other people it concerned (a call where Zed \
+talks about leaving Nimbus is about Nimbus), and extract those too. What was said goes on \
+the talk as facts, one per thing said, each naming who said it ("Zed said he is thinking \
+of quitting his job at Nimbus").
 - place: a city, a venue, an address.
 - day: a specific day, named by its date as YYYY-MM-DD. Make one for the day of an event or \
 a talk, and put its ref in that event's or talk's day field. Make no day object for \

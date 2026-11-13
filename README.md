@@ -126,7 +126,9 @@ An attached object can also float on its own. Nothing has to be connected.
 
 - **Event:** anything that happened or will happen. Joined to who was involved, where, and its day.
 - **Talk:** anything someone said, a whole conversation or one remark. Named "Talk with Zed
-  on 2026-11-12", joined to everyone in it and to its day. What was said is kept as notes on it.
+  on 2026-11-12". The people who said it are joined to the talk, and the talk is joined on to
+  what it was about (Zed → took part in → talk → about → Nimbus), and to its day. What was
+  said is kept as notes on it.
 - **Photo / PDF:** the file itself is an object, joined to the people, companies and ideas
   it shows or mentions. `file_entry_id` leads to the original.
 - **Opinion:** something I think, or something the agent thinks. Joined to whoever holds it
