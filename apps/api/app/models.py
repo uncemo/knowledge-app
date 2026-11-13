@@ -59,6 +59,10 @@ class Thing(Base):
     aliases: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
     name_keys: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
     is_self: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_agent: Mapped[bool] = mapped_column(Boolean, default=False)
+    file_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("entries.id", ondelete="SET NULL")
+    )
     embedding: Mapped[Any | None] = mapped_column(Vector(EMBEDDING_DIM), deferred=True)
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(

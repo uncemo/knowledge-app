@@ -48,9 +48,18 @@ def test_tag_key_collapses_near_duplicates():
 def test_types_are_free_but_tidy():
     assert normalize_type("Person") == normalize_type("people") == "person"
     assert normalize_type("Companies") == normalize_type("organisation") == "company"
-    assert normalize_type("date") == "day" and normalize_type("Sentence") == "quote"
-    assert normalize_type("Statements") == normalize_type("remark") == "quote"  # things people said
-    assert normalize_type("Product") == "item"
+    assert normalize_type("date") == "day" and normalize_type("Product") == "item"
+    # Anything someone said is a talk.
+    assert normalize_type("Quote") == normalize_type("Sentence") == normalize_type("call") == "talk"
+    assert normalize_type("Statements") == normalize_type("conversation") == "talk"
     assert normalize_type("Opinions") == normalize_type("belief") == "opinion"
+    assert normalize_type("Screenshot") == "photo" and normalize_type("document") == "pdf"
     assert normalize_type("Board Games") == "board-game"  # anything else is kept, singular
     assert normalize_type("") == normalize_type("  ") == "other"
+
+
+def test_people_companies_and_ideas_are_the_main_objects():
+    from app.text import is_main
+
+    assert all(is_main(t) for t in ("person", "company", "idea"))
+    assert not any(is_main(t) for t in ("event", "talk", "photo", "pdf", "place", "day", "opinion"))

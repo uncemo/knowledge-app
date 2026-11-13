@@ -48,6 +48,8 @@ class Settings(BaseSettings):
 
     # What my own page is called. "I", "me" and "my" in entries point to it.
     owner_name: str = "Me"
+    # What the agent's own page is called. Its opinions hang off it.
+    agent_name: str = "Agent"
 
     # IANA name, e.g. "Europe/London". Decides what "today" means for an entry.
     # Empty = the machine's local timezone.

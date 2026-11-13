@@ -82,9 +82,26 @@ class ThingSummary(BaseModel):
     id: uuid.UUID
     name: str
     type: str
+    main: bool = False  # a person, company or idea: the pages I go to
     summary: str | None
     aliases: list[str] = []
     is_self: bool = False
+    is_agent: bool = False
+    tags: list[str] = []
+    # For a photo or PDF: the entry that holds the file (GET /entries/{id}/file).
+    file_entry_id: uuid.UUID | None = None
+
+
+class AttachedOut(BaseModel):
+    """An event, talk, photo, PDF or opinion as it appears on another object's profile."""
+
+    id: uuid.UUID
+    name: str
+    type: str
+    summary: str | None = None
+    relation: str  # how it is joined to this profile, e.g. "took part in"
+    day: date | None = None  # for events and talks
+    file_entry_id: uuid.UUID | None = None
     tags: list[str] = []
 
 
@@ -92,8 +109,13 @@ class ThingProfile(ThingSummary):
     """Everything known about one person, company, event, idea or place."""
 
     created_at: datetime
-    facts: list[FactOut] = []
+    facts: list[FactOut] = []  # the free notes about it
     past_facts: list[FactOut] = []
+    events: list[AttachedOut] = []  # newest first
+    talks: list[AttachedOut] = []
+    photos: list[AttachedOut] = []
+    pdfs: list[AttachedOut] = []
+    opinions: list[AttachedOut] = []
     lines: list[LinkOut] = []
     past_lines: list[LinkOut] = []
     entries: list[EntryOut] = []  # the notes, photos and files it came from, newest first
@@ -163,6 +185,7 @@ class GraphNode(BaseModel):
     id: uuid.UUID
     name: str
     type: str
+    main: bool = False
     is_self: bool = False
     tags: list[str] = []
     lines: int = 0  # how many lines it has within this view

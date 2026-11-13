@@ -80,9 +80,14 @@ def tag_key(name: str) -> str:
     return "/".join(_singular(seg.replace("-", "")) for seg in name.split("/"))
 
 
+# Main objects are the pages I go to. Everything else is attached to them, or floats.
+MAIN_TYPES = ("person", "company", "idea")
+
 # The usual kinds of object. Others are allowed; these are what near-synonyms collapse onto.
 CORE_TYPES = (
-    "person", "company", "event", "place", "idea", "topic", "item", "day", "quote", "opinion", "other",
+    "person", "company", "idea",                      # main
+    "event", "talk", "photo", "pdf",                  # attached
+    "place", "day", "opinion", "topic", "item", "other",
 )  # fmt: skip
 
 _TYPE_ALIASES = {
@@ -92,11 +97,14 @@ _TYPE_ALIASES = {
     "location": "place", "city": "place", "country": "place", "address": "place", "venue": "place",
     "date": "day", "meeting": "event", "trip": "event", "party": "event",
     "product": "item", "object": "item", "thing": "other", "possession": "item", "gadget": "item",
-    "sentence": "quote", "saying": "quote", "phrase": "quote", "quotation": "quote",
-    "statement": "quote", "remark": "quote", "comment": "quote", "said": "quote",
+    # Anything someone said is a talk.
+    "quote": "talk", "sentence": "talk", "saying": "talk", "phrase": "talk", "quotation": "talk",
+    "statement": "talk", "remark": "talk", "comment": "talk", "said": "talk",
+    "conversation": "talk", "call": "talk", "chat": "talk", "discussion": "talk",
     "belief": "opinion", "view": "opinion", "thought": "opinion", "judgement": "opinion",
     "judgment": "opinion", "take": "opinion",
     "concept": "topic", "subject": "topic", "plan": "idea",
+    "picture": "photo", "image": "photo", "screenshot": "photo", "document": "pdf",
 }  # fmt: skip
 
 
@@ -109,10 +117,20 @@ def normalize_type(raw: str) -> str:
     return _TYPE_ALIASES.get(name, name)[:40]
 
 
-# Kinds of object that belong to one person, and the line that person has to them.
-OWNED_TYPES = {"quote": "said", "opinion": "thinks"}
+def is_main(type_: str) -> bool:
+    return type_ in MAIN_TYPES
 
-# An opinion is also joined to each thing it is about, with this relation.
-ABOUT = "about"
-# Kinds of object an opinion is never joined to.
-NOT_ABOUT = ("quote", "opinion", "day")
+
+# ---- The lines the code draws itself, the same way every time ----
+THINKS = "thinks"            # me or the agent -> opinion
+ABOUT = "about"              # opinion -> what it is about
+TOOK_PART = "took part in"   # person or company -> talk
+ON_DAY = "on"                # event or talk -> day
+FILE_RELATIONS = {"photo": "shows", "pdf": "mentions"}  # file -> main object
+
+# An opinion is never joined to these.
+NOT_ABOUT = ("talk", "opinion", "day")
+# Who can be in a talk.
+CAN_TALK = ("person", "company")
+# What a day can be joined to.
+HAS_A_DAY = ("event", "talk")

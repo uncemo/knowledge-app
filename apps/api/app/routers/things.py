@@ -13,6 +13,7 @@ router = APIRouter()
 @router.get("/things", response_model=list[ThingSummary])
 async def things(
     type: str | None = Query(None, max_length=40),
+    main: bool | None = Query(None, description="true: only people, companies and ideas"),
     tag: str | None = None,
     q: str | None = Query(None, max_length=200),
     limit: int = Query(50, ge=1, le=200),
@@ -20,7 +21,9 @@ async def things(
     db: AsyncSession = Depends(get_db),
 ):
     """List and search: by type (person, company, event, item, day ...), by tag, or by name."""
-    return await list_things(db, normalize_type(type) if type else None, tag, q, limit, offset)
+    return await list_things(
+        db, normalize_type(type) if type else None, tag, q, limit, offset, main
+    )
 
 
 @router.get("/things/{thing_id}", response_model=ThingProfile)

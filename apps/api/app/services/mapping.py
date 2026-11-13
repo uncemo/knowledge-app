@@ -5,10 +5,10 @@ add and lines to change. This module picks that part, checks what comes back and
 Two rules hold whatever the model says:
   - a line is never deleted: a changed line is ended and a new one takes its place
   - every line has at least one tag
-Something a person said (a quote) has exactly one line, from that person, made when the
-entry is filed (pipeline.py), never here. An opinion has its holder's line made the same
+A talk is joined only to the people in it and to its day, and those lines are made when
+the entry is filed (pipeline.py), never here. An opinion has its holder's line made the same
 way, and may also be joined here to the things it is about. A day is only ever joined to
-an event.
+an event or a talk. The agent may record opinions of its own.
 A thing may have no lines at all. Unconnected things keep being shown to the model, so
 they get connected once something related arrives.
 
@@ -29,11 +29,12 @@ from sqlalchemy import bindparam, delete, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import EMBEDDING_DIM
+from app.config import EMBEDDING_DIM, get_settings
+from app.ai import Embedder
 from app.ai.mapping import MapContext, MapLine, Mapper, MapThing
 from app.models import Entry, Fact, Link, Tag, Thing, link_tags, thing_tags
 from app.services.tags import TagBook, link_tags_for
-from app.text import ABOUT, NOT_ABOUT
+from app.text import ABOUT, NOT_ABOUT, THINKS, name_keys, normalize
 
 FACTS_PER_THING = 12
 
@@ -44,7 +45,7 @@ UNCONNECTED = 10
 _NEAREST = text(
     """
     SELECT id FROM things
-    WHERE id <> :id AND embedding IS NOT NULL AND NOT is_self
+    WHERE id <> :id AND embedding IS NOT NULL AND NOT is_self AND NOT is_agent
       AND (SELECT embedding FROM things WHERE id = :id) IS NOT NULL
     ORDER BY embedding <=> (SELECT embedding FROM things WHERE id = :id)
     LIMIT :n
@@ -58,7 +59,7 @@ _NEAREST_TO_ENTRY = text(
 _UNCONNECTED = text(
     """
     SELECT t.id FROM things t
-    WHERE NOT t.is_self AND NOT EXISTS (
+    WHERE NOT t.is_self AND NOT t.is_agent AND NOT EXISTS (
         SELECT 1 FROM links l
         WHERE l.ended_at IS NULL AND (l.source_thing_id = t.id OR l.target_thing_id = t.id)
     )
@@ -207,6 +208,7 @@ async def load_view(session: AsyncSession, things: list[Thing]) -> View:
                 facts=facts.get(t.id, [])[-FACTS_PER_THING:],
                 lines=line_count.get(t.id, 0),
                 is_self=t.is_self,
+                is_agent=t.is_agent,
             )
             for t in things
         ],
@@ -224,6 +226,25 @@ async def load_view(session: AsyncSession, things: list[Thing]) -> View:
     )
 
 
+async def ensure_agent(session: AsyncSession) -> Thing:
+    """The agent's own page. Its opinions hang off it. Made the first time it is needed."""
+    agent = await session.scalar(select(Thing).where(Thing.is_agent))
+    if agent is None:
+        name = get_settings().agent_name
+        agent = Thing(
+            id=uuid.uuid4(),
+            name=name,
+            type="agent",
+            summary="The assistant that looks after this map.",
+            aliases=[],
+            name_keys=name_keys(name),
+            is_agent=True,
+        )
+        session.add(agent)
+        await session.flush()
+    return agent
+
+
 async def update_map(
     session: AsyncSession,
     tags: TagBook,
@@ -233,6 +254,7 @@ async def update_map(
     mentioned: list[Thing] | None = None,
     entry_embedding: list[float] | None = None,
     limit: int | None = None,
+    embedder: Embedder | None = None,
 ) -> list[Link]:
     """Show the map model the relevant part of the map and apply its changes.
 
@@ -331,8 +353,8 @@ async def update_map(
         if source is None or target is None or source.id == target.id or not relation:
             continue
         line_tags = list(line.tags)
-        if "quote" in (source.type, target.type):
-            # Something a person said has exactly one line, from that person, and it is
+        if "talk" in (source.type, target.type):
+            # A talk is joined to the people in it and to its day, and those lines are
             # made when the entry is filed. Nothing else may be attached to it.
             continue
         if "opinion" in (source.type, target.type):
@@ -352,20 +374,63 @@ async def update_map(
                 .limit(1)
             )
             if joined is not None:
-                continue  # already joined, for instance to the person who holds it
+                continue  # already joined, for instance to whoever holds it
             source, target, relation = opinion, subject, ABOUT
             line_tags = [*line_tags, *thing_tag_names.get(opinion.id, [])]
         if "day" in (source.type, target.type):
             # A day is only ever joined to an event: event -> ... -> day.
             day, other = (source, target) if source.type == "day" else (target, source)
             if other.type != "event":
-                continue
+                continue  # a talk's day is set when the entry is filed
             source, target = other, day
         if (frozenset((source.id, target.id)), relation) in current:
             continue
         new = draw(source.id, target.id, relation, line.reason.strip() or None)
         for tag in await link_tags_for(tags, line_tags, relation):
             tag_rows.add((new.id, tag.id))
+
+    # ---- the agent's own opinions ----
+    for view_of in update.opinions:
+        wording = " ".join(view_of.text.split())[:300]
+        subjects = [
+            by_handle[h] for h in dict.fromkeys(view_of.about)
+            if h in by_handle and by_handle[h].type not in NOT_ABOUT
+        ]  # fmt: skip
+        if not wording or not subjects:
+            continue  # an opinion has to be about something in the map
+        exists = await session.scalar(
+            select(Thing.id).where(Thing.type == "opinion", Thing.name_keys.contains([normalize(wording)]))
+        )
+        if exists is not None:
+            continue
+        agent = await ensure_agent(session)
+        opinion = Thing(
+            id=uuid.uuid4(),
+            name=wording,
+            type="opinion",
+            aliases=[],
+            name_keys=name_keys(wording),
+        )
+        if embedder is not None:
+            (opinion.embedding,) = await embedder.embed([f"{wording} (opinion)"], "document")
+        session.add(opinion)
+        await session.flush()
+        opinion_tags = await tags.resolve(view_of.tags or ["opinions"])
+        await session.flush()
+        if opinion_tags:
+            await session.execute(
+                insert(thing_tags)
+                .values([{"thing_id": opinion.id, "tag_id": t.id} for t in opinion_tags])
+                .on_conflict_do_nothing()
+            )
+        raw_tags = view_of.tags or ["opinions"]
+        held = draw(agent.id, opinion.id, THINKS, None)
+        for tag in await link_tags_for(tags, raw_tags, THINKS):
+            tag_rows.add((held.id, tag.id))
+        for subject in subjects:
+            about = draw(opinion.id, subject.id, ABOUT, None)
+            for tag in await link_tags_for(tags, raw_tags, ABOUT):
+                tag_rows.add((about.id, tag.id))
 
     await session.flush()
     if retagged:

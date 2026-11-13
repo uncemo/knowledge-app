@@ -1,12 +1,15 @@
 """Profiles: everything known about one person, company, event, idea or place."""
 
 import uuid
+from datetime import date
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models import Entry, Fact, Link, Tag, Thing, entry_things, link_tags, thing_tags
 from app.schemas import (
+    AttachedOut,
     EntryOut,
     FactOut,
     LinkOut,
@@ -14,7 +17,10 @@ from app.schemas import (
     ThingRef,
     ThingSummary,
 )
-from app.text import normalize
+from app.text import HAS_A_DAY, MAIN_TYPES, is_main, normalize
+
+# Kinds of attached object that get their own section on a profile.
+SECTIONS = ("event", "talk", "photo", "pdf", "opinion")
 
 
 async def _tags_by_thing(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, list[str]]:
@@ -36,10 +42,13 @@ def _summary(thing: Thing, tags: list[str]) -> dict:
         "id": thing.id,
         "name": thing.name,
         "type": thing.type,
+        "main": is_main(thing.type),
         "summary": thing.summary,
         "aliases": list(thing.aliases),
         "is_self": thing.is_self,
+        "is_agent": thing.is_agent,
         "tags": tags,
+        "file_entry_id": thing.file_entry_id,
     }
 
 
@@ -50,8 +59,13 @@ async def list_things(
     q: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    main: bool | None = None,
 ) -> list[ThingSummary]:
     stmt = select(Thing)
+    if main is True:
+        stmt = stmt.where(Thing.type.in_(MAIN_TYPES))
+    elif main is False:
+        stmt = stmt.where(Thing.type.not_in(MAIN_TYPES))
     if type_:
         stmt = stmt.where(Thing.type == type_)
     if tag:
@@ -95,9 +109,53 @@ async def thing_profile(session: AsyncSession, thing: Thing) -> ThingProfile:
         tid for link in links for tid in (link.source_thing_id, link.target_thing_id)
     } - {thing.id}
     refs = {thing.id: ThingRef(id=thing.id, name=thing.name, type=thing.type)}
+    others: dict[uuid.UUID, Thing] = {}
     if other_ids:
         for other in await session.scalars(select(Thing).where(Thing.id.in_(other_ids))):
+            others[other.id] = other
             refs[other.id] = ThingRef(id=other.id, name=other.name, type=other.type)
+
+    # What is attached to this profile: its events, talks, photos, PDFs and opinions.
+    attached_tags = await _tags_by_thing(session, list(others))
+    day_of: dict[uuid.UUID, date] = {}
+    dated = [i for i, o in others.items() if o.type in HAS_A_DAY]
+    if dated:
+        day_thing = aliased(Thing)
+        rows = await session.execute(
+            select(Link.source_thing_id, day_thing.name)
+            .join(day_thing, day_thing.id == Link.target_thing_id)
+            .where(
+                Link.source_thing_id.in_(dated), Link.ended_at.is_(None), day_thing.type == "day"
+            )
+        )
+        for source_id, name in rows:
+            try:
+                day_of[source_id] = date.fromisoformat(name)
+            except ValueError:
+                pass
+
+    sections: dict[str, list[AttachedOut]] = {k: [] for k in SECTIONS}
+    for link in links:
+        if link.ended_at is not None:
+            continue
+        other_id = link.target_thing_id if link.source_thing_id == thing.id else link.source_thing_id
+        other = others.get(other_id)
+        if other is None or other.type not in SECTIONS:
+            continue
+        sections[other.type].append(
+            AttachedOut(
+                id=other.id,
+                name=other.name,
+                type=other.type,
+                summary=other.summary,
+                relation=link.relation,
+                day=day_of.get(other.id),
+                file_entry_id=other.file_entry_id,
+                tags=attached_tags.get(other.id, []),
+            )
+        )
+    for key in ("event", "talk"):
+        sections[key].sort(key=lambda a: (a.day is None, -(a.day.toordinal() if a.day else 0)))
 
     link_tag_names: dict[uuid.UUID, list[str]] = {}
     previous: dict[uuid.UUID, str] = {}
@@ -153,6 +211,11 @@ async def thing_profile(session: AsyncSession, thing: Thing) -> ThingProfile:
         created_at=thing.created_at,
         facts=[fact(f) for f in facts if f.ended_at is None],
         past_facts=[fact(f) for f in facts if f.ended_at is not None],
+        events=sections["event"],
+        talks=sections["talk"],
+        photos=sections["photo"],
+        pdfs=sections["pdf"],
+        opinions=sections["opinion"],
         lines=[line(link) for link in links if link.ended_at is None],
         past_lines=[line(link) for link in links if link.ended_at is not None],
         entries=[EntryOut.model_validate(e, from_attributes=True) for e in entries],

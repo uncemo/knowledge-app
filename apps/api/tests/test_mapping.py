@@ -347,7 +347,7 @@ async def test_one_sentence_can_hold_many_objects_of_any_kind(db, add, client):
                 thing("k", "Kindle", type="product"),
                 thing("b", "Deniz's birthday", type="event"),
                 thing("p", "Kadikoy", type="Location"),
-                thing("q", "Read more", type="sentence"),
+                thing("q", "Talk with Selin on 2026-11-14", type="sentence", people=["s"], day="d"),
                 thing("g", "Monopoly", type="Board Games"),
             ]
         )
@@ -369,62 +369,69 @@ async def test_one_sentence_can_hold_many_objects_of_any_kind(db, add, client):
         ("Kindle", "item"),
         ("Deniz's birthday", "event"),
         ("Kadikoy", "place"),
-        ("Read more", "quote"),
+        ("Talk with Selin on 2026-11-14", "talk"),  # something said is a talk
         ("Monopoly", "board-game"),  # a type outside the usual list is kept
     }
-    assert len(detail.links) == 3
-    # The quote and the game have no line, and that is fine.
+    assert len(detail.links) == 5  # three from the map step, two the code drew for the talk
+    # The game has no line, and that is fine.
     days = (await client.get("/things", params={"type": "day"})).json()
     assert [d["name"] for d in days] == ["2026-11-14"]
 
 
-async def test_something_a_person_said_has_one_line_from_its_speaker(db, add):
+async def test_anything_someone_said_is_a_talk_joined_to_who_was_in_it_and_its_day(db, add):
     said = ScriptedExtractor(
-        lambda ctx: extraction(
-            things=[
-                thing("z", "Zed", existing=candidate(ctx, "Zed")),
-                thing("n", "Nimbus", type="company", existing=candidate(ctx, "Nimbus")),
-                thing("q", "Zed is thinking of quitting his job", type="quote", by="z",
-                      existing=candidate(ctx, "Zed is thinking of quitting his job"),
-                      tags=["job", "career"]),
-            ]
-        )
-    )
-
-    def eager(ctx):
-        quote = t(ctx, "Zed is thinking of quitting his job")
-        return map_update(
-            new=[
-                new_line(t(ctx, "Zed"), "works at", t(ctx, "Nimbus"), tags=["work"]),
-                new_line(quote, "about job at", t(ctx, "Nimbus")),  # not wanted
-                new_line(quote, "told to me by", t(ctx, "Zed")),    # the line already exists
-                new_line(t(ctx, "Nimbus"), "mentioned in", quote),  # not wanted
-            ]
-        )
-
-    text = "Zed told me yesterday he is thinking of quitting his job at Nimbus"
-    await add(text, said, ScriptedMapper(eager))
-    expected = [
-        ("Zed", "said", "Zed is thinking of quitting his job", ["career", "job"]),
-        ("Zed", "works at", "Nimbus", ["work"]),
-    ]
-    assert sorted(await lines(db)) == expected
-
-    await add(text, said, ScriptedMapper(eager))  # saying it again adds nothing
-    assert sorted(await lines(db)) == expected
-
-
-async def test_an_opinion_is_joined_to_its_holder_and_to_what_it_is_about(db, add):
-    opinion = ScriptedExtractor(
         lambda ctx: extraction(
             things=[
                 thing("me", "Me", existing="C1"),
                 thing("z", "Zed", existing=candidate(ctx, "Zed")),
                 thing("n", "Nimbus", type="company", existing=candidate(ctx, "Nimbus")),
                 thing("d", "2026-11-12", type="day", existing=candidate(ctx, "2026-11-12")),
-                thing("o", "Zed should stay in his job", type="Opinions", by="me",
+                thing("t", "Talk with Zed on 2026-11-12", type="Quote", people=["z", "me", "d", "ghost"],
+                      day="d", existing=candidate(ctx, "Talk with Zed on 2026-11-12"),
+                      tags=["job", "career"]),
+            ],
+            facts=[fact("t", "Zed said he is thinking of quitting his job at Nimbus")],
+        )
+    )
+
+    def eager(ctx):
+        talk = t(ctx, "Talk with Zed on 2026-11-12")
+        return map_update(
+            new=[
+                new_line(t(ctx, "Zed"), "works at", t(ctx, "Nimbus"), tags=["work"]),
+                new_line(talk, "about job at", t(ctx, "Nimbus")),  # not wanted
+                new_line(t(ctx, "Nimbus"), "mentioned in", talk),  # not wanted
+                new_line(t(ctx, "Zed"), "told me on", t(ctx, "2026-11-12")),  # a day is not for people
+            ]
+        )
+
+    text = "Zed told me yesterday he is thinking of quitting his job at Nimbus"
+    detail = await add(text, said, ScriptedMapper(eager))
+    assert ("Talk with Zed on 2026-11-12", "talk") in {(x.name, x.type) for x in detail.things}
+    assert [f.text for f in detail.facts] == ["Zed said he is thinking of quitting his job at Nimbus"]
+
+    expected = [
+        ("Me", "took part in", "Talk with Zed on 2026-11-12", ["career", "job"]),
+        ("Talk with Zed on 2026-11-12", "on", "2026-11-12", ["dates"]),
+        ("Zed", "took part in", "Talk with Zed on 2026-11-12", ["career", "job"]),
+        ("Zed", "works at", "Nimbus", ["work"]),
+    ]
+    assert sorted(await lines(db)) == expected
+
+    await add(text, said, ScriptedMapper(eager))  # the same talk again adds nothing
+    assert sorted(await lines(db)) == expected
+
+
+async def test_my_opinion_is_held_by_me_and_joined_to_what_it_is_about(db, add):
+    opinion = ScriptedExtractor(
+        lambda ctx: extraction(
+            things=[
+                thing("z", "Zed", existing=candidate(ctx, "Zed")),
+                thing("n", "Nimbus", type="company", existing=candidate(ctx, "Nimbus")),
+                thing("d", "2026-11-12", type="day", existing=candidate(ctx, "2026-11-12")),
+                thing("o", "Zed should stay in his job", type="Opinions",
                       existing=candidate(ctx, "Zed should stay in his job"),
-                      about=["z", "d", "me", "ghost"], tags=["job", "career"]),
+                      about=["z", "d", "ghost"], tags=["job", "career"]),
             ]
         )
     )
@@ -435,17 +442,15 @@ async def test_an_opinion_is_joined_to_its_holder_and_to_what_it_is_about(db, ad
             new=[
                 new_line(t(ctx, "Nimbus"), "is judged by", held, tags=["work"]),  # turned round
                 new_line(held, "concerns", t(ctx, "Zed")),         # already joined
-                new_line(held, "held by", t(ctx, "Me")),           # already joined
                 new_line(held, "formed on", t(ctx, "2026-11-12")),  # never a day
             ]
         )
 
     text = "I think Zed should stay in his job at Nimbus"
-    detail = await add(text, opinion, ScriptedMapper(eager))
-    assert ("Zed should stay in his job", "opinion") in {(x.name, x.type) for x in detail.things}
+    await add(text, opinion, ScriptedMapper(eager))
 
     expected = [
-        ("Me", "thinks", "Zed should stay in his job", ["career", "job"]),
+        ("Me", "thinks", "Zed should stay in his job", ["career", "job"]),  # I was not even named
         ("Zed should stay in his job", "about", "Nimbus", ["career", "job", "work"]),
         ("Zed should stay in his job", "about", "Zed", ["career", "job"]),
     ]
@@ -455,17 +460,53 @@ async def test_an_opinion_is_joined_to_its_holder_and_to_what_it_is_about(db, ad
     assert sorted(await lines(db)) == expected
 
 
-async def test_a_quote_with_no_known_speaker_is_left_unconnected(db, add):
-    anon = ScriptedExtractor(
+async def test_the_agent_can_record_opinions_of_its_own(db, add, client):
+    from app.ai.mapping import OwnOpinion
+
+    def with_a_view(ctx):
+        rent = t(ctx, "Rent splitting app")
+        return map_update(
+            opinions=[
+                OwnOpinion(text="The rent app needs a way to handle late payers", about=[rent, "T99"], tags=["ideas", "risk"]),
+                OwnOpinion(text="Floating view", about=["T99"], tags=[]),  # about nothing in the map
+            ]
+        )
+
+    again = ScriptedExtractor(
+        lambda ctx: extraction(
+            things=[thing("r", "Rent splitting app", type="idea", existing=candidate(ctx, "Rent splitting app"))]
+        )
+    )
+    await add("idea: rent splitting app", idea("Rent splitting app"))
+    await add("idea: chore rota app", idea("Chore rota app"))
+    await add("more on the rent app", again, ScriptedMapper(with_a_view))
+
+    assert sorted(await lines(db)) == [
+        ("Agent", "thinks", "The rent app needs a way to handle late payers", ["ideas", "risk"]),
+        ("The rent app needs a way to handle late payers", "about", "Rent splitting app", ["ideas", "risk"]),
+    ]
+    [agent] = (await client.get("/things", params={"type": "agent"})).json()
+    assert agent["is_agent"] and not agent["main"]
+    [rent] = (await client.get("/things", params={"q": "rent splitting"})).json()
+    page = (await client.get(f"/things/{rent['id']}")).json()
+    assert [(o["name"], o["relation"]) for o in page["opinions"]] == [
+        ("The rent app needs a way to handle late payers", "about")
+    ]
+
+    await add("again", again, ScriptedMapper(with_a_view))  # the same view is not recorded twice
+    assert len(await lines(db)) == 2
+
+
+async def test_a_talk_with_nobody_valid_in_it_is_left_floating(db, add):
+    loose = ScriptedExtractor(
         lambda ctx: extraction(
             things=[
-                thing("c", "Nimbus", type="company"),
-                thing("q", "move fast", type="quote", by="c"),       # a company is not a speaker
-                thing("r", "stay hungry", type="quote", by="nobody"),  # unknown ref
+                thing("p", "Brighton", type="place"),
+                thing("t", "Talk overheard", type="talk", people=["p", "nobody"]),  # a place cannot talk
             ]
         )
     )
-    await add("Nimbus motto: move fast. Also: stay hungry", anon)
+    await add("overheard in Brighton: stay hungry", loose)
 
     assert await lines(db) == []
 
@@ -477,7 +518,7 @@ async def test_a_day_is_only_ever_joined_to_an_event(db, add):
                 thing("z", "Zed"),
                 thing("d", "2026-11-07", type="day"),
                 thing("e", "Quill's birthday", type="event"),
-                thing("q", "read more", type="quote"),
+                thing("q", "Talk with Zed", type="talk", people=["z"]),
             ]
         )
     )
@@ -487,11 +528,14 @@ async def test_a_day_is_only_ever_joined_to_an_event(db, add):
         return map_update(
             new=[
                 new_line(t(ctx, "Zed"), "told me on", day),                       # person: no
-                new_line(t(ctx, "read more"), "said on", day),                    # quote: no
+                new_line(t(ctx, "Talk with Zed"), "said on", day),                # only the filing step
                 new_line(day, "was the day of", t(ctx, "Quill's birthday"), tags=["dates"]),  # backwards
             ]
         )
 
     await add("Zed said read more at Quill's birthday on Saturday", dated, ScriptedMapper(eager))
 
-    assert await lines(db) == [("Quill's birthday", "was the day of", "2026-11-07", ["dates"])]
+    assert sorted(await lines(db)) == [
+        ("Quill's birthday", "was the day of", "2026-11-07", ["dates"]),
+        ("Zed", "took part in", "Talk with Zed", ["talks"]),
+    ]

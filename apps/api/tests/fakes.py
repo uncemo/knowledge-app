@@ -81,8 +81,8 @@ def changed_line(line, relation, tags=("misc",), reason="It changed."):
     return ChangedLine(line=line, relation=relation, tags=list(tags), reason=reason)
 
 
-def map_update(new=(), changed=()):
-    return MapUpdate(new_lines=list(new), changed_lines=list(changed))
+def map_update(new=(), changed=(), opinions=()):
+    return MapUpdate(new_lines=list(new), changed_lines=list(changed), opinions=list(opinions))
 
 
 class FakeConverter:
@@ -164,7 +164,7 @@ def fact_handle(ctx: ExtractionContext, contains: str) -> str | None:
 
 def thing(
     ref, name, type="person", existing=None, unsure=None, aliases=(), summary=None, tags=(),
-    by=None, about=(),
+    people=(), day=None, about=(),
 ):  # fmt: skip
     return ExtractedThing(
         ref=ref,
@@ -174,7 +174,8 @@ def thing(
         type=type,
         aliases=list(aliases),
         summary=summary,
-        said_by=by,
+        people=list(people),
+        day=day,
         about=list(about),
         tags=list(tags),
     )
@@ -184,8 +185,9 @@ def fact(thing_ref, text, started_on=None):
     return ExtractedFact(thing=thing_ref, text=text, started_on=started_on)
 
 
-def extraction(things=(), facts=(), ended_facts=(), entry_tags=()):
+def extraction(things=(), facts=(), ended_facts=(), entry_tags=(), title="Note"):
     return Extraction(
+        title=title,
         things=list(things),
         facts=list(facts),
         ended_facts=[EndedFact(fact=h, ended_on=d) for h, d in ended_facts],

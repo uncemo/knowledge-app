@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.ai import Embedder, Services
 from app.ai.extraction import (
@@ -44,7 +45,20 @@ from app.models import (
 from app.services.mapping import update_map
 from app.services.retrieval import find_by_exact_name, find_candidates
 from app.services.tags import TagBook, link_tags_for
-from app.text import ABOUT, NOT_ABOUT, OWNED_TYPES, name_keys, normalize, normalize_type
+from app.text import (
+    ABOUT,
+    CAN_TALK,
+    FILE_RELATIONS,
+    HAS_A_DAY,
+    NOT_ABOUT,
+    ON_DAY,
+    THINKS,
+    TOOK_PART,
+    is_main,
+    name_keys,
+    normalize,
+    normalize_type,
+)
 
 log = logging.getLogger(__name__)
 
@@ -141,11 +155,19 @@ async def _file_entry(
 
     extraction = await extractor.extract(ctx)
     mentioned = await _save(
-        session, entry, today, extraction, by_handle, facts_by_handle, tags, embedder
+        session, entry, today, extraction, by_handle, facts_by_handle, tags, embedder, me
     )
 
     await update_map(
-        session, tags, mapper, today, entry, mentioned, query_vec, get_settings().map_limit
+        session,
+        tags,
+        mapper,
+        today,
+        entry,
+        mentioned,
+        query_vec,
+        get_settings().map_limit,
+        embedder=embedder,
     )
 
 
@@ -211,6 +233,7 @@ async def _save(
     facts_by_handle: dict[str, Fact],
     tags: TagBook,
     embedder: Embedder,
+    me: Thing,
 ) -> list[Thing]:
     """Write what was extracted. Returns the things the entry mentions."""
     by_ref: dict[str, Thing] = {}
@@ -273,6 +296,27 @@ async def _save(
         for tag in await tags.resolve(item.tags):
             thing_tag_rows.add((thing.id, tag.id))
 
+    # ---- a photo or a PDF is an object itself, so it can be linked and found ----
+    file_object: Thing | None = None
+    if entry.kind in FILE_RELATIONS:
+        file_object = await session.scalar(select(Thing).where(Thing.file_entry_id == entry.id))
+        if file_object is None:
+            title = " ".join((extraction.title or "").split())[:120]
+            title = title or f"{'PDF' if entry.kind == 'pdf' else 'Photo'} from {today.isoformat()}"
+            file_object = Thing(
+                id=uuid.uuid4(),
+                name=title,
+                type=entry.kind,
+                aliases=[],
+                name_keys=name_keys(title),
+                file_entry_id=entry.id,
+            )
+            session.add(file_object)
+            created.add(file_object.id)
+            to_embed[file_object.id] = file_object
+        for tag in await tags.resolve(extraction.entry_tags):
+            thing_tag_rows.add((file_object.id, tag.id))
+
     await session.flush()
 
     # ---- embeddings for new and changed things (one request for all of them) ----
@@ -286,9 +330,11 @@ async def _save(
             thing.embedding = vector
             thing.needs_embedding = False
 
-    # ---- what people said and think ----
-    # A quote has one line, from whoever said it. An opinion has one from whoever holds it,
-    # plus one to each thing it is about. These are made here, not left to the map model.
+    # ---- lines the code draws itself, the same way every time ----
+    #   opinion   me -> thinks -> it, and it -> about -> each thing it is about
+    #   talk      everyone in it -> took part in -> it
+    #   talk or event -> on -> its day
+    #   photo or PDF -> shows / mentions -> each main object in it
     link_tag_rows: set[tuple[uuid.UUID, uuid.UUID]] = set()
 
     async def join(source: Thing, target: Thing, relation: str, raw_tags: list[str]) -> None:
@@ -315,33 +361,50 @@ async def _save(
         )
         session.add(link)
         await session.flush()
-        # The line carries the same subject tags as the thing said or thought.
         for tag in await link_tags_for(tags, raw_tags, relation):
             link_tag_rows.add((link.id, tag.id))
 
-    for item in extraction.things:
-        owned = by_ref.get(item.ref)
-        if owned is None or owned.type not in OWNED_TYPES:
-            continue
-        person = by_ref.get(item.said_by or "")
-        if person is not None and person.type == "person" and person.id != owned.id:
-            owner_line = await session.scalar(
+    async def has_a_day(thing: Thing) -> bool:
+        other = aliased(Thing)
+        return (
+            await session.scalar(
                 select(Link.id)
-                .where(
-                    Link.target_thing_id == owned.id,
-                    Link.relation == OWNED_TYPES[owned.type],
-                    Link.ended_at.is_(None),
-                )
+                .join(other, other.id == Link.target_thing_id)
+                .where(Link.source_thing_id == thing.id, Link.ended_at.is_(None), other.type == "day")
                 .limit(1)
             )
-            if owner_line is None:
-                await join(person, owned, OWNED_TYPES[owned.type], item.tags)
-        if owned.type == "opinion":
+        ) is not None
+
+    for item in extraction.things:
+        thing = by_ref.get(item.ref)
+        if thing is None:
+            continue
+        if thing.type == "opinion":
+            await join(me, thing, THINKS, item.tags or ["opinions"])
             for ref in item.about:
                 subject = by_ref.get(ref)
-                if subject is None or subject.id == owned.id or subject.type in NOT_ABOUT:
+                if subject is None or subject.id == thing.id or subject.type in NOT_ABOUT:
                     continue
-                await join(owned, subject, ABOUT, item.tags)
+                await join(thing, subject, ABOUT, item.tags or ["opinions"])
+        elif thing.type == "talk":
+            for ref in item.people:
+                person = by_ref.get(ref)
+                if person is None or person.id == thing.id or person.type not in CAN_TALK:
+                    continue
+                await join(person, thing, TOOK_PART, item.tags or ["talks"])
+        if thing.type in HAS_A_DAY and item.day:
+            day = by_ref.get(item.day)
+            if day is not None and day.type == "day" and not await has_a_day(thing):
+                await join(thing, day, ON_DAY, ["dates"])
+
+    if file_object is not None:
+        relation = FILE_RELATIONS[file_object.type]
+        seen: set[uuid.UUID] = set()
+        for thing in by_ref.values():
+            if thing.id in seen or thing.id == file_object.id or not is_main(thing.type):
+                continue
+            seen.add(thing.id)
+            await join(file_object, thing, relation, extraction.entry_tags or [file_object.type])
 
     # ---- facts ----
     for item in extraction.facts:
@@ -385,6 +448,8 @@ async def _save(
     await _insert_pairs(session, link_tags, ("link_id", "tag_id"), link_tag_rows)
 
     mentioned = {thing.id: thing for thing in by_ref.values()}
+    if file_object is not None:
+        mentioned[file_object.id] = file_object
     if mentioned:
         await session.execute(
             insert(entry_things)

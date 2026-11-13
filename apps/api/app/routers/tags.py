@@ -21,7 +21,7 @@ from app.schemas import (
     ThingRef,
 )
 from app.services.things import list_things
-from app.text import normalize_tag, normalize_type
+from app.text import is_main, normalize_tag, normalize_type
 
 router = APIRouter()
 
@@ -217,6 +217,7 @@ async def graph(
                 id=t.id,
                 name=t.name,
                 type=t.type,
+                main=is_main(t.type),
                 is_self=t.is_self,
                 tags=tag_names.get(t.id, []),
                 lines=degree.get(t.id, 0),
