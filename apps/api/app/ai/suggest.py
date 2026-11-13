@@ -64,7 +64,9 @@ wrong they will stop reading, so quality is everything:
 - Propose only what you would be glad to be told. A handful of good ones beats many. \
 Proposing nothing is a fine answer when nothing is worth saying.
 - Not obvious: if the map already says it, or anyone would see it at a glance, leave it.
-- Grounded: each must rest on specific things you can see, named by their handles.
+- Grounded: each must rest on specific things you can see. List their handles in the \
+fields that ask for handles, and nowhere else: in titles, bodies and reasons, call things \
+by their names, since the user never sees handles.
 - New: nothing on the "already proposed" list, in any wording.
 
 About people, stay on harmless ground: shared school, industry, place or interest, or \

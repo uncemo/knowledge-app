@@ -31,22 +31,29 @@ class VoyageEmbedder:
     def __init__(self, client: voyageai.AsyncClient, model: str):
         self._client = client
         self._model = model
+        # One request at a time: several entries arriving together would otherwise all hit
+        # the rate limit at once and all fail.
+        self._turn = asyncio.Lock()
 
     async def embed(self, texts: list[str], input_type: InputType) -> list[list[float]]:
         if not texts:
             return []
         # Voyage allows very few requests a minute on some accounts. Wait and try again
         # rather than failing the entry.
-        for wait in (*RATE_LIMIT_WAITS, None):
-            try:
-                result = await self._client.embed(
-                    texts, model=self._model, input_type=input_type, output_dimension=EMBEDDING_DIM
-                )
-                return result.embeddings
-            except voyageai.error.RateLimitError:
-                if wait is None:
-                    raise
-                await asyncio.sleep(wait)
+        async with self._turn:
+            for wait in (*RATE_LIMIT_WAITS, None):
+                try:
+                    result = await self._client.embed(
+                        texts,
+                        model=self._model,
+                        input_type=input_type,
+                        output_dimension=EMBEDDING_DIM,
+                    )
+                    return result.embeddings
+                except voyageai.error.RateLimitError:
+                    if wait is None:
+                        raise
+                    await asyncio.sleep(wait)
         raise AssertionError("unreachable")
 
 

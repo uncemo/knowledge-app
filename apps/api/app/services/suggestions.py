@@ -4,6 +4,7 @@ A suggestion is never part of the map until it is accepted. Each has a stable id
 (dedupe_key), so one that was dismissed is not proposed again.
 """
 
+import re
 import uuid
 from datetime import datetime
 
@@ -30,6 +31,16 @@ from app.services.merge import merge_things
 from app.services.pipeline import local_date, thing_embedding_text
 from app.services.tags import TagBook, link_tags_for
 from app.text import NOT_ABOUT, name_keys, normalize
+
+_HANDLE_IN_BRACKETS = re.compile(r"\s*\((?:T|L)\d+\)")
+_BARE_HANDLE = re.compile(r"\b(T\d+)\b")
+
+
+def _plain(text: str, names: dict[str, str]) -> str:
+    """Take internal handles out of text the user will read: "the app (T2)" -> "the app"."""
+    text = _HANDLE_IN_BRACKETS.sub("", text)
+    return _BARE_HANDLE.sub(lambda m: names.get(m.group(1), m.group(1)), text).strip()
+
 
 RECENT = 40
 OLDER = 40
@@ -104,6 +115,7 @@ async def run_suggestions(
         mode=mode,
     )
     proposals = await services.suggester.suggest(ctx)
+    names = {handle: thing.name for handle, thing in view.by_handle.items()}
 
     stored: list[uuid.UUID] = []
 
@@ -128,14 +140,14 @@ async def run_suggestions(
             stored.append(new_id)
 
     for idea in proposals.ideas:
-        title = " ".join(idea.title.split())
+        title = " ".join(_plain(idea.title, names).split())
         used = list(dict.fromkeys(view.by_handle[h].id for h in idea.things if h in view.by_handle))
         if not title or not used:
             continue  # an idea must rest on things in the map
         await store(
             "idea",
             title,
-            idea.body.strip() or None,
+            _plain(idea.body, names) or None,
             {"thing_ids": [str(i) for i in used], "tags": list(idea.tags)},
             used,
             f"idea:{normalize(title)}",
@@ -165,7 +177,7 @@ async def run_suggestions(
         await store(
             "link",
             f"{source.name} → {relation} → {target.name}",
-            link.reason.strip() or None,
+            _plain(link.reason, names) or None,
             {
                 "source_id": str(source.id),
                 "target_id": str(target.id),

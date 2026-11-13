@@ -229,3 +229,21 @@ def test_the_suggestion_prompt_lists_what_was_already_proposed():
     prompt = render_suggest(SuggestContext(today=__import__("datetime").date(2026, 11, 13), things=[], lines=[], already=["Old idea"]))
     assert "Already proposed (do not repeat):\n- Old idea" in prompt
     assert "especially across different areas" in prompt
+
+
+async def test_internal_handles_never_reach_the_text_i_read(client, add, suggester):
+    await build(add)
+    suggester._script = lambda ctx: Proposals(
+        ideas=[
+            idea_proposal(
+                "Pilot the app (%s) with Zed" % t(ctx, "Rent splitting app"),
+                [t(ctx, "Zed"), t(ctx, "Rent splitting app")],
+                body="Offer the rent app (%s) to %s first." % (t(ctx, "Rent splitting app"), t(ctx, "Zed")),
+            )
+        ],
+        connections=[],
+    )
+    [made] = (await client.post("/suggestions/run")).json()
+
+    assert made["title"] == "Pilot the app with Zed"
+    assert made["body"] == "Offer the rent app to Zed first."
