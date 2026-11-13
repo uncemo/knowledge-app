@@ -135,3 +135,47 @@ class SuggestIn(BaseModel):
 class MergeIn(BaseModel):
     keep_id: uuid.UUID
     drop_id: uuid.UUID
+
+
+class TagCount(BaseModel):
+    name: str
+    things: int = 0
+    lines: int = 0
+    entries: int = 0
+
+
+class TagPage(BaseModel):
+    """Everything under one tag."""
+
+    name: str
+    things: list[ThingSummary] = []
+    lines: list[LinkOut] = []
+    entries: list[EntryOut] = []
+    related: list[TagCount] = []  # tags that appear on the same objects, most common first
+
+
+class TagMergeIn(BaseModel):
+    source: str = Field(min_length=1, max_length=100)
+    into: str = Field(min_length=1, max_length=100)
+
+
+class GraphNode(BaseModel):
+    id: uuid.UUID
+    name: str
+    type: str
+    is_self: bool = False
+    tags: list[str] = []
+    lines: int = 0  # how many lines it has within this view
+
+
+class GraphEdge(BaseModel):
+    id: uuid.UUID
+    source: uuid.UUID
+    target: uuid.UUID
+    relation: str
+    tags: list[str] = []
+
+
+class GraphOut(BaseModel):
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]

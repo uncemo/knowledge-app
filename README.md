@@ -73,6 +73,9 @@ Everything returns at once with status `pending`; the entry is filed in the back
 | `POST /suggestions/run` | look across the map for suggestions now |
 | `POST /things/{id}/suggest` | from a page: ideas from this, or who is relevant to it |
 | `POST /things/merge` | two pages that are the same thing become one |
+| `GET /tags`, `GET /tags/{name}` | all tags with counts; everything under one tag |
+| `POST /tags/merge` | fold one tag into another, or rename it |
+| `GET /graph?tags=&types=` | nodes and lines for the map view; filters combine |
 
 Anything that is not text is turned into text first, then goes through the same pipeline:
 a photo is read by Claude, a PDF has its text extracted (a scan is read by Claude), a link
