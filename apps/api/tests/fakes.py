@@ -12,7 +12,9 @@ from app.ai.extraction import (
     ExtractionContext,
 )
 from app.config import EMBEDDING_DIM
+from app.ai.ask import Answer
 from app.ai.mapping import ChangedLine, MapContext, MapUpdate, NewLine
+from app.ai.suggest import ProposedConnection, ProposedIdea, Proposals
 from app.text import normalize
 
 
@@ -108,6 +110,42 @@ class FakeConverter:
 
     async def transcribe(self, data, media_type):
         return self._answer("voice", data, media_type)
+
+
+class FakeAsker:
+    """Answers with a canned reply and records what it was shown."""
+
+    def __init__(self, reply="It is in your notes [E1].", web_sources=()):
+        self.reply = reply
+        self.web_sources = list(web_sources)
+        self.calls = []
+
+    async def answer(self, ctx, web, history):
+        self.calls.append((ctx, web, history))
+        reply = self.reply(ctx) if callable(self.reply) else self.reply
+        return Answer(reply, self.web_sources if web else [])
+
+
+class ScriptedSuggester:
+    """Returns the test's proposals. With no script it proposes nothing."""
+
+    def __init__(self, script=None):
+        self._script = script
+        self.calls = []
+
+    async def suggest(self, ctx):
+        self.calls.append(ctx)
+        return self._script(ctx) if self._script else Proposals(ideas=[], connections=[])
+
+
+def idea_proposal(title, things, body="Because.", tags=("ideas",)):
+    return ProposedIdea(title=title, body=body, things=list(things), tags=list(tags))
+
+
+def connection(source, relation, target, reason="Same school.", tags=("people",)):
+    return ProposedConnection(
+        source=source, target=target, relation=relation, reason=reason, tags=list(tags)
+    )
 
 
 class FailingExtractor:

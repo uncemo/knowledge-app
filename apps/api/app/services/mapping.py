@@ -21,6 +21,7 @@ What counts as relevant to an entry, in order of priority:
 """
 
 import uuid
+from dataclasses import dataclass
 from datetime import date
 
 from pgvector.sqlalchemy import Vector
@@ -113,33 +114,23 @@ def _relation(raw: str) -> str:
     return " ".join(raw.lower().split())
 
 
-async def update_map(
-    session: AsyncSession,
-    tags: TagBook,
-    mapper: Mapper,
-    today: date,
-    entry: Entry | None = None,
-    mentioned: list[Thing] | None = None,
-    entry_embedding: list[float] | None = None,
-    limit: int | None = None,
-) -> list[Link]:
-    """Show the map model the relevant part of the map and apply its changes.
+@dataclass
+class View:
+    """A part of the map as a model is shown it: things and lines under short handles."""
 
-    With a limit, only the part relevant to the entry is shown. Without one (a full
-    review), the whole map is. Returns the new lines.
-    """
-    total = await session.scalar(select(func.count()).select_from(Thing))
-    if total < 2:
-        return []  # one thing alone has nothing to be connected to
+    things: list[Thing]
+    by_handle: dict[str, Thing]
+    handle_of: dict[uuid.UUID, str]
+    links: list[Link]
+    links_by_handle: dict[str, Link]
+    thing_tag_names: dict[uuid.UUID, list[str]]
+    line_count: dict[uuid.UUID, int]
+    map_things: list[MapThing]
+    map_lines: list[MapLine]
 
-    stmt = select(Thing).order_by(Thing.created_at, Thing.id)
-    if limit is not None:
-        await session.flush()
-        ids = await relevant_thing_ids(
-            session, [t.id for t in (mentioned or [])], entry_embedding, limit
-        )
-        stmt = stmt.where(Thing.id.in_(ids))
-    things = list((await session.scalars(stmt)).all())
+
+async def load_view(session: AsyncSession, things: list[Thing]) -> View:
+    """Everything a model needs to see about these things: tags, facts, and the lines between them."""
     shown = [t.id for t in things]
 
     handle_of = {t.id: f"T{i}" for i, t in enumerate(things, 1)}
@@ -197,9 +188,15 @@ async def update_map(
         for thing_id in (source_id, target_id):
             line_count[thing_id] = line_count.get(thing_id, 0) + 1
 
-    ctx = MapContext(
-        today=today,
-        things=[
+    return View(
+        things=things,
+        by_handle=by_handle,
+        handle_of=handle_of,
+        links=links,
+        links_by_handle=links_by_handle,
+        thing_tag_names=thing_tag_names,
+        line_count=line_count,
+        map_things=[
             MapThing(
                 handle=handle_of[t.id],
                 name=t.name,
@@ -213,7 +210,7 @@ async def update_map(
             )
             for t in things
         ],
-        lines=[
+        map_lines=[
             MapLine(
                 handle=handle,
                 source=handle_of[link.source_thing_id],
@@ -224,6 +221,45 @@ async def update_map(
             )
             for handle, link in links_by_handle.items()
         ],
+    )
+
+
+async def update_map(
+    session: AsyncSession,
+    tags: TagBook,
+    mapper: Mapper,
+    today: date,
+    entry: Entry | None = None,
+    mentioned: list[Thing] | None = None,
+    entry_embedding: list[float] | None = None,
+    limit: int | None = None,
+) -> list[Link]:
+    """Show the map model the relevant part of the map and apply its changes.
+
+    With a limit, only the part relevant to the entry is shown. Without one (a full
+    review), the whole map is. Returns the new lines.
+    """
+    total = await session.scalar(select(func.count()).select_from(Thing))
+    if total < 2:
+        return []  # one thing alone has nothing to be connected to
+
+    stmt = select(Thing).order_by(Thing.created_at, Thing.id)
+    if limit is not None:
+        await session.flush()
+        ids = await relevant_thing_ids(
+            session, [t.id for t in (mentioned or [])], entry_embedding, limit
+        )
+        stmt = stmt.where(Thing.id.in_(ids))
+    things = list((await session.scalars(stmt)).all())
+    view = await load_view(session, things)
+    by_handle, handle_of = view.by_handle, view.handle_of
+    links, links_by_handle = view.links, view.links_by_handle
+    thing_tag_names, line_count = view.thing_tag_names, view.line_count
+
+    ctx = MapContext(
+        today=today,
+        things=view.map_things,
+        lines=view.map_lines,
         tags=tags.names(),
         entry_text=entry.raw_text if entry else None,
         partial=len(things) < total,

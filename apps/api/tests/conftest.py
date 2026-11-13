@@ -17,7 +17,8 @@ from app.services.entries import entry_detail
 from app.services.pipeline import process_entry
 from app.ai import Services, get_converter, get_storage
 from app.storage import LocalStorage
-from tests.fakes import FakeConverter, FakeEmbedder, ScriptedMapper
+from app.routers.ask import ai_services
+from tests.fakes import FakeAsker, FakeConverter, FakeEmbedder, ScriptedMapper, ScriptedSuggester
 
 # Tests need a real Postgres with pgvector (matching is done in SQL). They use their own database.
 TEST_DATABASE_URL = os.environ.get(
@@ -67,11 +68,23 @@ def storage(tmp_path):
 
 
 @pytest.fixture
-def services(embedder, converter, storage):
+def asker():
+    return FakeAsker()
+
+
+@pytest.fixture
+def suggester():
+    return ScriptedSuggester()
+
+
+@pytest.fixture
+def services(embedder, converter, storage, asker, suggester):
     """Build the pipeline's services around a given extractor and mapper."""
 
     def _services(extractor, mapper=None):
-        return Services(embedder, extractor, mapper or ScriptedMapper(), converter, storage)
+        return Services(
+            embedder, extractor, mapper or ScriptedMapper(), converter, storage, asker, suggester
+        )
 
     return _services
 
@@ -111,6 +124,7 @@ async def client(session_factory, services, converter, storage):
     app.dependency_overrides[get_entry_runner] = override_runner
     app.dependency_overrides[get_converter] = lambda: converter
     app.dependency_overrides[get_storage] = lambda: storage
+    app.dependency_overrides[ai_services] = lambda: services(holder.get("extractor"))
     transport = ASGITransport(app=app)
     headers = {"Authorization": f"Bearer {get_settings().api_token}"}
     async with AsyncClient(transport=transport, base_url="http://test", headers=headers) as c:

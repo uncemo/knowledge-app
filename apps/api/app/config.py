@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     retry_minutes: int = 5
     max_attempts: int = 5
 
+    # How often the server looks across the map for new suggestions by itself. 0 = never.
+    suggest_every_hours: int = 24
+
     # How many existing things are shown to the model for matching.
     candidate_limit: int = 25
 

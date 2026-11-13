@@ -9,9 +9,11 @@ from typing import Literal, Protocol
 import voyageai
 from anthropic import AsyncAnthropic
 
+from app.ai.ask import Asker, ClaudeAsker
 from app.ai.convert import ClaudeConverter, Converter
 from app.ai.extraction import ClaudeExtractor, Extractor
 from app.ai.mapping import ClaudeMapper, Mapper
+from app.ai.suggest import ClaudeSuggester, Suggester
 from app.config import EMBEDDING_DIM, get_settings
 from app.storage import LocalStorage, Storage, SupabaseStorage
 
@@ -103,8 +105,21 @@ class Services:
     mapper: Mapper
     converter: Converter | None = None
     storage: Storage | None = None
+    asker: Asker | None = None
+    suggester: Suggester | None = None
 
 
 @lru_cache
 def get_services() -> Services:
-    return Services(get_embedder(), get_extractor(), get_mapper(), get_converter(), get_storage())
+    settings = get_settings()
+    key = settings.anthropic_api_key or None
+    return Services(
+        get_embedder(),
+        get_extractor(),
+        get_mapper(),
+        get_converter(),
+        get_storage(),
+        ClaudeAsker(AsyncAnthropic(api_key=key), settings.ask_model),
+        # Suggestions look across the map, so they use the same model that draws the lines.
+        ClaudeSuggester(AsyncAnthropic(api_key=key, timeout=900.0), settings.map_model),
+    )

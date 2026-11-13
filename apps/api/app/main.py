@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI
 from app.auth import require_auth
 from app.config import get_settings
 from app.db import SessionLocal
-from app.routers import entries, things
+from app.routers import ask, entries, suggestions, things
 from app.worker import run_forever
 
 _settings = get_settings()
@@ -30,6 +30,8 @@ app = FastAPI(
 
 app.include_router(entries.router, dependencies=[Depends(require_auth)])
 app.include_router(things.router, dependencies=[Depends(require_auth)])
+app.include_router(ask.router, dependencies=[Depends(require_auth)])
+app.include_router(suggestions.router, dependencies=[Depends(require_auth)])
 
 
 @app.get("/health")

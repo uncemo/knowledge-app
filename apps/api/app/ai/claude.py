@@ -1,5 +1,6 @@
 """One way of asking Claude for structured output, shared by every role."""
 
+from dataclasses import dataclass
 from typing import TypeVar
 
 from anthropic import AsyncAnthropic
@@ -47,6 +48,59 @@ async def ask_structured(
     return response.parsed_output
 
 
+@dataclass(frozen=True)
+class WebSource:
+    url: str
+    title: str
+
+
+async def ask_cited(
+    client: AsyncAnthropic,
+    model: str,
+    messages: list[dict],
+    max_tokens: int,
+    system: str | None = None,
+    tools: list[dict] | None = None,
+) -> tuple[str, list[WebSource]]:
+    """A text answer, plus the web pages it cites. Server tools are allowed to run to the end."""
+    kwargs: dict = {"model": model, "max_tokens": max_tokens, **_fallback_args(model)}
+    if system:
+        kwargs["system"] = system
+    if tools:
+        kwargs["tools"] = tools
+
+    sent = list(messages)
+    for _ in range(4):
+        response = await client.beta.messages.create(messages=sent, **kwargs)
+        if response.stop_reason != "pause_turn":
+            break
+        # A long server-tool turn paused: send it back unchanged and the server resumes it.
+        sent = [*messages, {"role": "assistant", "content": response.content}]
+    else:
+        raise ModelError("The model did not finish.")
+    _check_finished(response)
+
+    text: list[str] = []
+    sources: dict[str, WebSource] = {}
+    for block in response.content:
+        if block.type == "text":
+            text.append(block.text)
+            for citation in getattr(block, "citations", None) or []:
+                url = getattr(citation, "url", None)
+                if url:
+                    sources.setdefault(url, WebSource(url, getattr(citation, "title", None) or url))
+            continue
+        text.clear()  # words before a tool call are narration, not the answer
+        sources.clear()
+        result = getattr(block, "content", None)
+        if block.type.endswith("_tool_result") and str(getattr(result, "type", "")).endswith("error"):
+            raise ModelError(f"Could not read the page ({getattr(result, 'error_code', 'error')}).")
+    answer = "".join(text).strip()
+    if not answer:
+        raise ModelError("The model returned no text.")
+    return answer, list(sources.values())
+
+
 async def ask_text(
     client: AsyncAnthropic,
     model: str,
@@ -55,34 +109,8 @@ async def ask_text(
     system: str | None = None,
     tools: list[dict] | None = None,
 ) -> str:
-    """One question, one text answer. Server tools (web fetch) are allowed to run to the end."""
-    messages = [{"role": "user", "content": content}]
-    kwargs: dict = {"model": model, "max_tokens": max_tokens, **_fallback_args(model)}
-    if system:
-        kwargs["system"] = system
-    if tools:
-        kwargs["tools"] = tools
-
-    for _ in range(4):
-        response = await client.beta.messages.create(messages=messages, **kwargs)
-        if response.stop_reason != "pause_turn":
-            break
-        # A long server-tool turn paused: send it back unchanged and the server resumes it.
-        messages = [messages[0], {"role": "assistant", "content": response.content}]
-    else:
-        raise ModelError("The model did not finish.")
-    _check_finished(response)
-
-    text: list[str] = []
-    for block in response.content:
-        if block.type == "text":
-            text.append(block.text)
-            continue
-        text.clear()  # words before a tool call are narration, not the answer
-        result = getattr(block, "content", None)
-        if block.type.endswith("_tool_result") and str(getattr(result, "type", "")).endswith("error"):
-            raise ModelError(f"Could not read the page ({getattr(result, 'error_code', 'error')}).")
-    answer = "".join(text).strip()
-    if not answer:
-        raise ModelError("The model returned no text.")
+    """One question, one text answer."""
+    answer, _ = await ask_cited(
+        client, model, [{"role": "user", "content": content}], max_tokens, system, tools
+    )
     return answer

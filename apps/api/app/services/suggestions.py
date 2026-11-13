@@ -1,0 +1,295 @@
+"""The suggestions feed: proposing, storing, accepting, dismissing.
+
+A suggestion is never part of the map until it is accepted. Each has a stable identity
+(dedupe_key), so one that was dismissed is not proposed again.
+"""
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai import Services
+from app.ai.suggest import SuggestContext
+from app.config import get_settings
+from app.models import (
+    Entry,
+    Link,
+    Suggestion,
+    Tag,
+    Thing,
+    entry_things,
+    link_tags,
+    thing_tags,
+)
+from app.schemas import SuggestionOut, ThingRef
+from app.services.mapping import load_view, relevant_thing_ids
+from app.services.merge import merge_things
+from app.services.pipeline import local_date, thing_embedding_text
+from app.services.tags import TagBook, link_tags_for
+from app.text import NOT_ABOUT, name_keys, normalize
+
+RECENT = 40
+OLDER = 40
+IDEA_RELATION = "draws on"
+
+
+async def _slice_of_map(session: AsyncSession) -> list[Thing]:
+    """What was touched lately, plus a random handful of older things to combine it with."""
+    recent = list(
+        (await session.scalars(select(Thing).order_by(Thing.updated_at.desc()).limit(RECENT))).all()
+    )
+    older = list(
+        (
+            await session.scalars(
+                select(Thing)
+                .where(Thing.id.not_in([t.id for t in recent] or [uuid.uuid4()]))
+                .order_by(func.random())
+                .limit(OLDER)
+            )
+        ).all()
+    )
+    return recent + older
+
+
+async def _source_entries(session: AsyncSession, thing_ids: list[uuid.UUID]) -> list[uuid.UUID]:
+    if not thing_ids:
+        return []
+    rows = await session.execute(
+        select(entry_things.c.entry_id)
+        .join(Entry, Entry.id == entry_things.c.entry_id)
+        .where(entry_things.c.thing_id.in_(thing_ids))
+        .order_by(Entry.created_at.desc())
+        .limit(10)
+    )
+    return list(dict.fromkeys(r[0] for r in rows))
+
+
+async def run_suggestions(
+    session: AsyncSession,
+    services: Services,
+    focus: Thing | None = None,
+    mode: str | None = None,
+) -> list[Suggestion]:
+    """Ask for proposals over a slice of the map and store the new ones. Returns those stored."""
+    if focus is not None:
+        ids = await relevant_thing_ids(session, [focus.id], None, get_settings().map_limit)
+        things = list((await session.scalars(select(Thing).where(Thing.id.in_(ids)))).all())
+    else:
+        things = await _slice_of_map(session)
+    if len(things) < 3:
+        return []  # too little to combine
+
+    view = await load_view(session, things)
+    already = list(
+        (
+            await session.scalars(
+                select(Suggestion.title)
+                .where(Suggestion.kind.in_(["idea", "link"]))
+                .order_by(Suggestion.created_at.desc())
+                .limit(150)
+            )
+        ).all()
+    )
+    tags = TagBook(session, list((await session.scalars(select(Tag))).all()))
+    ctx = SuggestContext(
+        today=local_date(datetime.now().astimezone()),
+        things=view.map_things,
+        lines=view.map_lines,
+        tags=tags.names(),
+        already=already,
+        focus=view.handle_of.get(focus.id) if focus else None,
+        mode=mode,
+    )
+    proposals = await services.suggester.suggest(ctx)
+
+    stored: list[uuid.UUID] = []
+
+    async def store(kind, title, body, payload, thing_ids, key) -> None:
+        new_id = await session.scalar(
+            insert(Suggestion)
+            .values(
+                id=uuid.uuid4(),
+                kind=kind,
+                title=title,
+                body=body,
+                payload=payload,
+                source_entry_ids=await _source_entries(session, thing_ids),
+                source_thing_ids=thing_ids,
+                status="pending",
+                dedupe_key=key,
+            )
+            .on_conflict_do_nothing(index_elements=["dedupe_key"])
+            .returning(Suggestion.id)
+        )
+        if new_id is not None:
+            stored.append(new_id)
+
+    for idea in proposals.ideas:
+        title = " ".join(idea.title.split())
+        used = list(dict.fromkeys(view.by_handle[h].id for h in idea.things if h in view.by_handle))
+        if not title or not used:
+            continue  # an idea must rest on things in the map
+        await store(
+            "idea",
+            title,
+            idea.body.strip() or None,
+            {"thing_ids": [str(i) for i in used], "tags": list(idea.tags)},
+            used,
+            f"idea:{normalize(title)}",
+        )
+
+    for link in proposals.connections:
+        source, target = view.by_handle.get(link.source), view.by_handle.get(link.target)
+        relation = " ".join(link.relation.lower().split())
+        if source is None or target is None or source.id == target.id or not relation:
+            continue
+        if source.type in NOT_ABOUT or target.type in NOT_ABOUT:
+            continue
+        joined = await session.scalar(
+            select(Link.id)
+            .where(
+                Link.ended_at.is_(None),
+                or_(
+                    (Link.source_thing_id == source.id) & (Link.target_thing_id == target.id),
+                    (Link.source_thing_id == target.id) & (Link.target_thing_id == source.id),
+                ),
+            )
+            .limit(1)
+        )
+        if joined is not None:
+            continue  # the map already connects them
+        first, second = sorted([str(source.id), str(target.id)])
+        await store(
+            "link",
+            f"{source.name} → {relation} → {target.name}",
+            link.reason.strip() or None,
+            {
+                "source_id": str(source.id),
+                "target_id": str(target.id),
+                "relation": relation,
+                "tags": list(link.tags),
+            },
+            [source.id, target.id],
+            f"link:{first}:{second}",
+        )
+
+    await session.commit()
+    if not stored:
+        return []
+    return list(
+        (
+            await session.scalars(
+                select(Suggestion).where(Suggestion.id.in_(stored)).order_by(Suggestion.created_at)
+            )
+        ).all()
+    )
+
+
+async def suggestion_out(session: AsyncSession, suggestion: Suggestion) -> SuggestionOut:
+    refs: list[ThingRef] = []
+    if suggestion.source_thing_ids:
+        found = {
+            t.id: t
+            for t in await session.scalars(
+                select(Thing).where(Thing.id.in_(suggestion.source_thing_ids))
+            )
+        }
+        refs = [
+            ThingRef(id=t.id, name=t.name, type=t.type)
+            for t in (found.get(i) for i in suggestion.source_thing_ids)
+            if t is not None
+        ]
+    return SuggestionOut(
+        id=suggestion.id,
+        kind=suggestion.kind,
+        title=suggestion.title,
+        body=suggestion.body,
+        status=suggestion.status,
+        things=refs,
+        source_entry_ids=list(suggestion.source_entry_ids),
+        created_at=suggestion.created_at,
+    )
+
+
+async def accept(session: AsyncSession, services: Services, suggestion: Suggestion) -> Suggestion:
+    """Make the suggestion part of the map."""
+    if suggestion.status == "accepted":
+        return suggestion
+    payload = suggestion.payload or {}
+    tags = TagBook(session, list((await session.scalars(select(Tag))).all()))
+
+    async def tag_link(link: Link, raw: list[str]) -> None:
+        rows = [{"link_id": link.id, "tag_id": t.id} for t in await link_tags_for(tags, raw, link.relation)]
+        await session.flush()
+        await session.execute(insert(link_tags).values(rows).on_conflict_do_nothing())
+
+    if suggestion.kind == "link":
+        source = await session.get(Thing, uuid.UUID(payload["source_id"]))
+        target = await session.get(Thing, uuid.UUID(payload["target_id"]))
+        if source is None or target is None:
+            raise LookupError("One of the things in this suggestion no longer exists")
+        link = Link(
+            id=uuid.uuid4(),
+            source_thing_id=source.id,
+            target_thing_id=target.id,
+            relation=payload["relation"],
+            note=suggestion.body,
+            origin="accepted_suggestion",
+        )
+        session.add(link)
+        await session.flush()
+        await tag_link(link, payload.get("tags", []))
+
+    elif suggestion.kind == "idea":
+        idea = Thing(
+            id=uuid.uuid4(),
+            name=suggestion.title,
+            type="idea",
+            summary=suggestion.body,
+            aliases=[],
+            name_keys=name_keys(suggestion.title),
+        )
+        (idea.embedding,) = await services.embedder.embed([thing_embedding_text(idea)], "document")
+        session.add(idea)
+        await session.flush()
+        idea_tags = await tags.resolve([*payload.get("tags", []), "ideas"])
+        await session.flush()
+        await session.execute(
+            insert(thing_tags)
+            .values([{"thing_id": idea.id, "tag_id": t.id} for t in idea_tags])
+            .on_conflict_do_nothing()
+        )
+        for raw_id in payload.get("thing_ids", []):
+            other = await session.get(Thing, uuid.UUID(raw_id))
+            if other is None:
+                continue
+            link = Link(
+                id=uuid.uuid4(),
+                source_thing_id=idea.id,
+                target_thing_id=other.id,
+                relation=IDEA_RELATION,
+                origin="accepted_suggestion",
+            )
+            session.add(link)
+            await session.flush()
+            await tag_link(link, ["ideas"])
+        suggestion.payload = {**payload, "idea_id": str(idea.id)}
+
+    elif suggestion.kind == "duplicate":
+        new_id, other_id = (uuid.UUID(i) for i in payload["thing_ids"])
+        new, other = await session.get(Thing, new_id), await session.get(Thing, other_id)
+        if new is not None and other is not None:
+            await merge_things(session, keep=other, drop=new)  # the older page stays
+
+    suggestion.status = "accepted"
+    await session.commit()
+    return suggestion
+
+
+async def set_status(session: AsyncSession, suggestion: Suggestion, status: str) -> Suggestion:
+    suggestion.status = status
+    await session.commit()
+    return suggestion

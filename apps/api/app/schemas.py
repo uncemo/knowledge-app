@@ -1,5 +1,6 @@
 import uuid
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -47,6 +48,9 @@ class SuggestionOut(BaseModel):
     title: str
     body: str | None
     status: str
+    things: list[ThingRef] = []  # what it is based on
+    source_entry_ids: list[uuid.UUID] = []
+    created_at: datetime | None = None
 
 
 class EntryOut(BaseModel):
@@ -93,3 +97,41 @@ class ThingProfile(ThingSummary):
     lines: list[LinkOut] = []
     past_lines: list[LinkOut] = []
     entries: list[EntryOut] = []  # the notes, photos and files it came from, newest first
+
+
+class AskTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=20_000)
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=4_000)
+    web: bool = False  # allow a web search when my notes are not enough
+    history: list[AskTurn] = Field(default_factory=list, max_length=20)
+
+
+class AskSource(BaseModel):
+    ref: str  # the marker used in the answer, e.g. "E3"
+    entry: EntryOut
+
+
+class WebSourceOut(BaseModel):
+    url: str
+    title: str
+
+
+class AskOut(BaseModel):
+    answer: str
+    sources: list[AskSource] = []  # my own notes the answer cites
+    things: list[ThingRef] = []  # objects that were looked at
+    web_sources: list[WebSourceOut] = []
+    used_web: bool = False
+
+
+class SuggestIn(BaseModel):
+    mode: Literal["ideas", "people"] = "ideas"
+
+
+class MergeIn(BaseModel):
+    keep_id: uuid.UUID
+    drop_id: uuid.UUID

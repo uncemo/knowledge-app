@@ -3,7 +3,8 @@
 A private app where anything I know goes into one capture box and an AI turns it into a
 connected map. The full brief is in [docs/SPEC.md](docs/SPEC.md).
 
-**Status:** M1 (the brain) and M2 (all inputs) are built on the backend. M3 to M5 are not started.
+**Status:** M1 (the brain), M2 (all inputs) and M3 (Ask and suggestions) are built on the backend.
+M4 (the app) and M5 are not started.
 
 ## Layout
 
@@ -64,6 +65,14 @@ Everything returns at once with status `pending`; the entry is filed in the back
 | `GET /entries` | the feed, each entry with what was extracted |
 | `GET /entries/{id}` | one entry |
 | `POST /entries/retry` | give failed entries another go |
+| `GET /things`, `GET /things/{id}` | list and search objects; one object's profile |
+| `GET /entries/{id}/file` | the original photo, PDF or recording |
+| `POST /ask` | a question answered from my notes, with the notes it cites |
+| `GET /suggestions` | ideas, possible connections and possible duplicates |
+| `POST /suggestions/{id}/accept`, `/dismiss`, `/save` | decide on one |
+| `POST /suggestions/run` | look across the map for suggestions now |
+| `POST /things/{id}/suggest` | from a page: ideas from this, or who is relevant to it |
+| `POST /things/merge` | two pages that are the same thing become one |
 
 Anything that is not text is turned into text first, then goes through the same pipeline:
 a photo is read by Claude, a PDF has its text extracted (a scan is read by Claude), a link
@@ -124,13 +133,27 @@ every fact recorded about that thing, its lines, its tags, and the entries it ca
 My own page is made automatically (named by `OWNER_NAME`, default "Me"). "I", "me" and "my"
 in an entry point to it, so details about my own life have somewhere to go.
 
+## Ask and suggestions
+
+**Ask** answers a question from my own notes. It finds the relevant objects and notes,
+gives them to Sonnet, and returns the answer with the notes it cites (`[E3]` markers map to
+entries). With `web: true` it may search the web when my notes are not enough; anything
+from the web comes in a separate "From the web:" paragraph with its pages listed.
+
+**Suggestions** are proposals, never part of the map until accepted: an idea that combines
+things from different parts of my life, a possible connection between two things, or two
+pages that might be the same. Accepting an idea makes it an object joined to what it draws
+on; accepting a connection draws the line; accepting a duplicate merges the pages. A
+dismissed suggestion is remembered and not proposed again. The server looks for new
+suggestions by itself once a day (`SUGGEST_EVERY_HOURS`), only when notes were added.
+
 ## Three models, three jobs
 
 | Job | Model | What it does |
 |---|---|---|
-| The map | `claude-fable-5-2` | Shown the part of the map relevant to each entry. Owns every line: adds them, changes them. |
+| The map | `claude-fable-5-2` | Shown the part of the map relevant to each entry. Owns the lines, and proposes suggestions. |
 | Filing | `claude-opus-5-5` | Turns one entry into things, facts and tags, and matches names to existing pages. |
-| Questions | `claude-sonnet-5-5` | Ask (M3, not built yet). |
+| Questions | `claude-sonnet-5-5` | Ask, and reading photos, scans and links. |
 
 Set with `MAP_MODEL`, `EXTRACTION_MODEL` and `ASK_MODEL` in `.env`.
 
