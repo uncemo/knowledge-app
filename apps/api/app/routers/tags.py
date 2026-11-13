@@ -3,8 +3,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, func, literal, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
@@ -20,6 +19,7 @@ from app.schemas import (
     TagPage,
     ThingRef,
 )
+from app.services.tags import merge_tag
 from app.services.things import list_things
 from app.text import is_main, normalize_tag, normalize_type
 
@@ -66,24 +66,7 @@ async def merge_tags(body: TagMergeIn, db: AsyncSession = Depends(get_db)):
     if target_name == source.name:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "That is the same tag")
 
-    target = await db.scalar(select(Tag).where(Tag.name == target_name))
-    if target is None:
-        source.name = target_name  # a plain rename
-        target = source
-    else:
-        for table, column in ((thing_tags, "thing_id"), (link_tags, "link_id"), (entry_tags, "entry_id")):
-            await db.execute(
-                insert(table)
-                .from_select(
-                    [column, "tag_id"],
-                    select(table.c[column], literal(target.id, table.c.tag_id.type)).where(
-                        table.c.tag_id == source.id
-                    ),
-                )
-                .on_conflict_do_nothing()
-            )
-            await db.execute(delete(table).where(table.c.tag_id == source.id))
-        await db.delete(source)
+    await merge_tag(db, source.name, target_name)
     await db.commit()
     return next(t for t in await tags(db) if t.name == target_name)
 

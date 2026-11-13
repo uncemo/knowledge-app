@@ -40,7 +40,7 @@ async def session_factory(_schema):
     engine = make_engine(TEST_DATABASE_URL, poolclass=NullPool)
     async with engine.begin() as conn:
         await conn.execute(
-            text("TRUNCATE entries, things, links, facts, tags, suggestions CASCADE")
+            text("TRUNCATE entries, things, links, facts, tags, suggestions, agent_log CASCADE")
         )
     yield async_sessionmaker(engine, expire_on_commit=False)
     await engine.dispose()

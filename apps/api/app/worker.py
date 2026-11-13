@@ -18,6 +18,7 @@ from app.config import get_settings
 from app.models import Entry, Suggestion, utcnow
 from app.services.pipeline import process_entry
 from app.services.suggestions import run_suggestions
+from app.services.tidy import run_tidy
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +64,10 @@ async def file_waiting(sessions: async_sessionmaker, services: Services, max_att
 
 
 async def suggest_if_due(sessions: async_sessionmaker, services: Services, every_hours: int) -> int:
-    """Look across the map for suggestions, at most once per period and only if notes were added."""
+    """Look across the map for suggestions and for things to tidy.
+
+    At most once per period, and only if notes were added since the last time.
+    """
     if every_hours <= 0:
         return 0
     async with sessions() as session:
@@ -77,7 +81,11 @@ async def suggest_if_due(sessions: async_sessionmaker, services: Services, every
         )
         if newest is None or (last is not None and newest <= last):
             return 0  # nothing new to think about
-        return len(await run_suggestions(session, services))
+        made = len(await run_suggestions(session, services))
+        tidied = await run_tidy(session, services)
+        if tidied:
+            log.info("Tidied: %s", "; ".join(tidied))
+        return made
 
 
 async def run_forever(sessions: async_sessionmaker) -> None:

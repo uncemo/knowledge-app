@@ -218,3 +218,8 @@ class AgentOut(BaseModel):
     pending: list[SuggestionOut] = []  # merges and deletions waiting for my yes
     sources: list[AskSource] = []  # my notes the reply cites
     saved_entry_ids: list[uuid.UUID] = []  # notes that were saved and are being filed
+
+
+class AgentLogOut(BaseModel):
+    text: str
+    created_at: datetime

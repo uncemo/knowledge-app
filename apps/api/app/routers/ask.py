@@ -1,14 +1,17 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import Services, get_services
 from app.config import get_settings
 from app.db import get_db
 from app.routers.entries import EntryRunner, get_entry_runner
-from app.schemas import AgentIn, AgentOut, AskIn, AskOut
+from app.models import AgentLog
+from app.schemas import AgentIn, AgentLogOut, AgentOut, AskIn, AskOut
 from app.services.agent import run_agent
 from app.services.ask import answer_question
 from app.services.suggestions import suggestion_out
+from app.services.tidy import run_tidy
 
 router = APIRouter()
 
@@ -61,3 +64,20 @@ async def agent(
         sources=result.sources,
         saved_entry_ids=result.queued,
     )
+
+
+@router.post("/agent/tidy", response_model=list[str])
+async def tidy(db: AsyncSession = Depends(get_db), services: Services = Depends(ai_services)):
+    """Have the agent look for problems now. It also does this by itself once a day.
+
+    Returns what it did. Merging two pages is never done here: it becomes a request
+    waiting for my yes.
+    """
+    return await run_tidy(db, services)
+
+
+@router.get("/agent/log", response_model=list[AgentLogOut])
+async def agent_log(limit: int = Query(50, ge=1, le=200), db: AsyncSession = Depends(get_db)):
+    """What the agent has done on its own, newest first."""
+    rows = await db.scalars(select(AgentLog).order_by(AgentLog.created_at.desc()).limit(limit))
+    return [AgentLogOut(text=r.text, created_at=r.created_at) for r in rows.all()]

@@ -17,7 +17,7 @@ from app.ai.extraction import (
 from app.config import EMBEDDING_DIM
 from app.ai.ask import Answer
 from app.ai.mapping import ChangedLine, MapContext, MapUpdate, NewLine
-from app.ai.suggest import ProposedConnection, ProposedIdea, Proposals
+from app.ai.suggest import ProposedConnection, ProposedIdea, Proposals, Tidy
 from app.text import normalize
 
 
@@ -139,6 +139,12 @@ class ScriptedSuggester:
     async def suggest(self, ctx):
         self.calls.append(ctx)
         return self._script(ctx) if self._script else Proposals(ideas=[], connections=[])
+
+    tidy_script = None
+
+    async def tidy(self, ctx):
+        self.tidy_calls = [*getattr(self, "tidy_calls", []), ctx]
+        return self.tidy_script(ctx) if self.tidy_script else Tidy(same=[], tag_merges=[], retypes=[])
 
 
 def idea_proposal(title, things, body="Because.", tags=("ideas",)):

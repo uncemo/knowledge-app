@@ -151,6 +151,11 @@ Nothing in the app is edited by hand; this is how corrections are made. Deleting
 or merging two is never done without a yes: the request comes back under `pending`, and a
 later message ("yes") or `POST /suggestions/{id}/accept` carries it out.
 
+**Tidying on its own.** Once a day (and on `POST /agent/tidy`) the agent looks over the
+map for problems. Tags that mean the same are merged and objects filed as the wrong kind are
+corrected straight away, and each fix is written to `GET /agent/log`. Two pages that look
+like the same thing are never merged on its own: that becomes a request waiting for my yes.
+
 ## Ask and suggestions
 
 **Ask** answers a question from my own notes. It finds the relevant objects and notes,

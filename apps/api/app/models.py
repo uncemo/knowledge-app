@@ -139,6 +139,16 @@ class Suggestion(Base):
     created_at: Mapped[datetime] = _created()
 
 
+class AgentLog(Base):
+    """Something the agent did on its own."""
+
+    __tablename__ = "agent_log"
+
+    id: Mapped[uuid.UUID] = _id()
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created()
+
+
 def _pk(name: str, target: str) -> Column:
     return Column(name, ForeignKey(target, ondelete="CASCADE"), primary_key=True)
 
