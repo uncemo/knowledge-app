@@ -98,7 +98,7 @@ async def answer_question(
     return AskOut(
         answer=answer.text,
         sources=cited_sources(answer.text, by_handle),
-        things=[ThingRef(id=t.id, name=t.name, type=t.type) for t in things],
+        things=[ThingRef.of(t) for t in things],
         web_sources=[WebSourceOut(url=s.url, title=s.title) for s in answer.web_sources],
         used_web=bool(answer.web_sources),
     )

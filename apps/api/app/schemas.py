@@ -1,8 +1,11 @@
 import uuid
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+# Whose an opinion is: mine or the assistant's.
+Holder = Literal["self", "agent"]
 
 
 class CaptureIn(BaseModel):
@@ -17,6 +20,19 @@ class ThingRef(BaseModel):
     name: str
     type: str
     created: bool = False  # true when this entry made the page
+    is_self: bool = False  # my own page
+    is_agent: bool = False  # the assistant's page
+
+    @classmethod
+    def of(cls, thing: Any, created: bool = False) -> "ThingRef":
+        return cls(
+            id=thing.id,
+            name=thing.name,
+            type=thing.type,
+            created=created,
+            is_self=bool(thing.is_self),
+            is_agent=bool(thing.is_agent),
+        )
 
 
 class LinkOut(BaseModel):
@@ -87,6 +103,7 @@ class ThingSummary(BaseModel):
     aliases: list[str] = []
     is_self: bool = False
     is_agent: bool = False
+    holder: Holder | None = None  # for an opinion: whose it is
     tags: list[str] = []
     # For a photo or PDF: the entry that holds the file (GET /entries/{id}/file).
     file_entry_id: uuid.UUID | None = None
@@ -102,6 +119,7 @@ class AttachedOut(BaseModel):
     relation: str  # how it is joined to this profile, e.g. "took part in"
     day: date | None = None  # for events and talks
     file_entry_id: uuid.UUID | None = None
+    holder: Holder | None = None  # for an opinion: whose it is
     tags: list[str] = []
 
 
@@ -187,6 +205,8 @@ class GraphNode(BaseModel):
     type: str
     main: bool = False
     is_self: bool = False
+    is_agent: bool = False
+    holder: Holder | None = None  # for an opinion: whose it is
     tags: list[str] = []
     lines: int = 0  # how many lines it has within this view
 

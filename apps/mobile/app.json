@@ -1,0 +1,62 @@
+{
+  "expo": {
+    "name": "Knowledge",
+    "slug": "knowledge",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "knowledge",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.uncemo.knowledge",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Take a photo to save it as a note.",
+        "NSPhotoLibraryUsageDescription": "Pick photos to save them as notes.",
+        "NSMicrophoneUsageDescription": "Record a voice note to save it."
+      }
+    },
+    "web": {
+      "output": "static",
+      "favicon": "./assets/images/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-image",
+      [
+        "expo-audio",
+        { "microphonePermission": "Record a voice note to save it." }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Pick photos to save them as notes.",
+          "cameraPermission": "Take a photo to save it as a note.",
+          "microphonePermission": false
+        }
+      ],
+      "expo-sharing",
+      "expo-web-browser",
+      "expo-status-bar",
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#F7F7F5",
+          "dark": { "backgroundColor": "#0F0F0E" },
+          "image": "./assets/images/splash-icon.png",
+          "imageWidth": 76
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    },
+    "extra": {
+      "router": {}
+    },
+    "owner": "uncemo"
+  }
+}

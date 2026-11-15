@@ -20,7 +20,7 @@ from app.schemas import (
     ThingRef,
 )
 from app.services.tags import merge_tag
-from app.services.things import list_things
+from app.services.things import list_things, opinion_holders
 from app.text import is_main, normalize_tag, normalize_type
 
 router = APIRouter()
@@ -90,7 +90,7 @@ async def tag_page(name: str, db: AsyncSession = Depends(get_db)):
     refs = {}
     if ids:
         refs = {
-            t.id: ThingRef(id=t.id, name=t.name, type=t.type)
+            t.id: ThingRef.of(t)
             for t in await db.scalars(select(Thing).where(Thing.id.in_(ids)))
         }
 
@@ -189,6 +189,7 @@ async def graph(
         ):
             edge_tags.setdefault(link_id, []).append(name)
 
+    holders = await opinion_holders(db, things)
     degree: dict[uuid.UUID, int] = {}
     for link in links:
         for i in (link.source_thing_id, link.target_thing_id):
@@ -202,6 +203,8 @@ async def graph(
                 type=t.type,
                 main=is_main(t.type),
                 is_self=t.is_self,
+                is_agent=t.is_agent,
+                holder=holders.get(t.id),
                 tags=tag_names.get(t.id, []),
                 lines=degree.get(t.id, 0),
             )

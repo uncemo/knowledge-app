@@ -210,7 +210,7 @@ async def suggestion_out(session: AsyncSession, suggestion: Suggestion) -> Sugge
             )
         }
         refs = [
-            ThingRef(id=t.id, name=t.name, type=t.type)
+            ThingRef.of(t)
             for t in (found.get(i) for i in suggestion.source_thing_ids)
             if t is not None
         ]

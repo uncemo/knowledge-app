@@ -92,6 +92,11 @@ async def test_a_dismissed_suggestion_is_not_proposed_again(client, add, suggest
     assert [s["kind"] for s in (await client.get("/suggestions")).json()] == ["idea"]
     assert len((await client.get("/suggestions", params={"status": "dismissed"})).json()) == 1
 
+    # A decision is final: a dismissed suggestion cannot be accepted or saved afterwards.
+    assert (await client.post(f"/suggestions/{link['id']}/accept")).status_code == 409
+    assert (await client.post(f"/suggestions/{link['id']}/save")).status_code == 409
+    assert (await client.post(f"/suggestions/{link['id']}/dismiss")).status_code == 200  # same again is fine
+
 
 async def test_accepting_a_connection_draws_the_line(client, add, suggester, db):
     await build(add)

@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.auth import require_auth
 from app.config import get_settings
@@ -28,6 +29,15 @@ app = FastAPI(
     openapi_url=None if _settings.is_production else "/openapi.json",
 )
 
+# Only for the app's web build while developing on this computer. The phone app does not need it,
+# and every call still needs the token.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
 app.include_router(entries.router, dependencies=[Depends(require_auth)])
 app.include_router(things.router, dependencies=[Depends(require_auth)])
 app.include_router(ask.router, dependencies=[Depends(require_auth)])
@@ -36,6 +46,9 @@ app.include_router(tags.router, dependencies=[Depends(require_auth)])
 
 
 @app.get("/health")
-async def health() -> dict[str, str]:
-    """For the host's uptime check. Public, and says nothing about the data."""
-    return {"status": "ok"}
+async def health() -> dict[str, str | bool]:
+    """For the host's uptime check and the app. Public, and says nothing about the data.
+
+    `ai` tells the app whether notes can be filed, so it can say so instead of "filing soon".
+    """
+    return {"status": "ok", "ai": get_settings().ai_configured}

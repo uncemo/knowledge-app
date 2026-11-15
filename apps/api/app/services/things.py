@@ -17,7 +17,7 @@ from app.schemas import (
     ThingRef,
     ThingSummary,
 )
-from app.text import HAS_A_DAY, MAIN_TYPES, is_main, normalize
+from app.text import HAS_A_DAY, MAIN_TYPES, THINKS, is_main, normalize
 
 # Kinds of attached object that get their own section on a profile.
 SECTIONS = ("event", "talk", "photo", "pdf", "opinion")
@@ -37,7 +37,26 @@ async def _tags_by_thing(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uu
     return out
 
 
-def _summary(thing: Thing, tags: list[str]) -> dict:
+async def opinion_holders(session: AsyncSession, things: list[Thing]) -> dict[uuid.UUID, str]:
+    """Whose each opinion is: "self" for mine, "agent" for the assistant's."""
+    ids = [t.id for t in things if t.type == "opinion"]
+    out: dict[uuid.UUID, str] = {}
+    if ids:
+        holder = aliased(Thing)
+        rows = await session.execute(
+            select(Link.target_thing_id, holder.is_self, holder.is_agent)
+            .join(holder, holder.id == Link.source_thing_id)
+            .where(Link.target_thing_id.in_(ids), Link.relation == THINKS, Link.ended_at.is_(None))
+        )
+        for opinion_id, is_self, is_agent in rows:
+            if is_self:
+                out[opinion_id] = "self"
+            elif is_agent:
+                out.setdefault(opinion_id, "agent")
+    return out
+
+
+def _summary(thing: Thing, tags: list[str], holder: str | None = None) -> dict:
     return {
         "id": thing.id,
         "name": thing.name,
@@ -47,6 +66,7 @@ def _summary(thing: Thing, tags: list[str]) -> dict:
         "aliases": list(thing.aliases),
         "is_self": thing.is_self,
         "is_agent": thing.is_agent,
+        "holder": holder,
         "tags": tags,
         "file_entry_id": thing.file_entry_id,
     }
@@ -82,7 +102,8 @@ async def list_things(
     stmt = stmt.order_by(func.lower(Thing.name), Thing.id).limit(limit).offset(offset)
     things = list((await session.scalars(stmt)).all())
     tags = await _tags_by_thing(session, [t.id for t in things])
-    return [ThingSummary(**_summary(t, tags.get(t.id, []))) for t in things]
+    holders = await opinion_holders(session, things)
+    return [ThingSummary(**_summary(t, tags.get(t.id, []), holders.get(t.id))) for t in things]
 
 
 async def thing_profile(session: AsyncSession, thing: Thing) -> ThingProfile:
@@ -108,12 +129,12 @@ async def thing_profile(session: AsyncSession, thing: Thing) -> ThingProfile:
     other_ids = {
         tid for link in links for tid in (link.source_thing_id, link.target_thing_id)
     } - {thing.id}
-    refs = {thing.id: ThingRef(id=thing.id, name=thing.name, type=thing.type)}
+    refs = {thing.id: ThingRef.of(thing)}
     others: dict[uuid.UUID, Thing] = {}
     if other_ids:
         for other in await session.scalars(select(Thing).where(Thing.id.in_(other_ids))):
             others[other.id] = other
-            refs[other.id] = ThingRef(id=other.id, name=other.name, type=other.type)
+            refs[other.id] = ThingRef.of(other)
 
     # What is attached to this profile: its events, talks, photos, PDFs and opinions.
     attached_tags = await _tags_by_thing(session, list(others))
@@ -134,6 +155,7 @@ async def thing_profile(session: AsyncSession, thing: Thing) -> ThingProfile:
             except ValueError:
                 pass
 
+    holders = await opinion_holders(session, list(others.values()))
     sections: dict[str, list[AttachedOut]] = {k: [] for k in SECTIONS}
     for link in links:
         if link.ended_at is not None:
@@ -151,6 +173,7 @@ async def thing_profile(session: AsyncSession, thing: Thing) -> ThingProfile:
                 relation=link.relation,
                 day=day_of.get(other.id),
                 file_entry_id=other.file_entry_id,
+                holder=holders.get(other.id),
                 tags=attached_tags.get(other.id, []),
             )
         )

@@ -7,7 +7,7 @@ from tests.fakes import ScriptedExtractor, extraction, thing
 async def test_every_data_endpoint_requires_the_token(session_factory):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as anon:
-        assert (await anon.get("/health")).json() == {"status": "ok"}  # uptime check only
+        assert (await anon.get("/health")).json() == {"status": "ok", "ai": False}  # nothing about the data
         assert (await anon.get("/entries")).status_code == 401
         assert (await anon.post("/capture", json={"text": "hi"})).status_code == 401
         wrong = {"Authorization": "Bearer nope"}

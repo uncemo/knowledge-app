@@ -28,7 +28,7 @@ async def entry_detail(session: AsyncSession, entry: Entry) -> EntryDetail:
         .order_by(Thing.name)
     )
     refs: dict[uuid.UUID, ThingRef] = {
-        thing.id: ThingRef(id=thing.id, name=thing.name, type=thing.type, created=created)
+        thing.id: ThingRef.of(thing, created)
         for thing, created in mention_rows
     }
     mentioned = list(refs.values())
@@ -58,7 +58,7 @@ async def entry_detail(session: AsyncSession, entry: Entry) -> EntryDetail:
     missing = needed - set(refs)
     if missing:
         for thing in await session.scalars(select(Thing).where(Thing.id.in_(missing))):
-            refs[thing.id] = ThingRef(id=thing.id, name=thing.name, type=thing.type)
+            refs[thing.id] = ThingRef.of(thing)
 
     link_tag_names: dict[uuid.UUID, list[str]] = {}
     if links:

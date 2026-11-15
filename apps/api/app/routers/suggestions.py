@@ -26,6 +26,14 @@ async def _load(db: AsyncSession, suggestion_id: uuid.UUID) -> Suggestion:
     return suggestion
 
 
+async def _undecided(db: AsyncSession, suggestion_id: uuid.UUID, wanted: str) -> Suggestion:
+    """A suggestion that can still take this decision. Accepted or dismissed ones are settled."""
+    suggestion = await _load(db, suggestion_id)
+    if suggestion.status in ("accepted", "dismissed") and suggestion.status != wanted:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"This was already {suggestion.status}")
+    return suggestion
+
+
 @router.get("/suggestions", response_model=list[SuggestionOut])
 async def feed(
     status: Status = "pending",
@@ -54,7 +62,7 @@ async def accept_suggestion(
     services: Services = Depends(ai_services),
 ):
     """Make it part of the map: a line, a new idea, or two pages merged into one."""
-    suggestion = await _load(db, suggestion_id)
+    suggestion = await _undecided(db, suggestion_id, "accepted")
     try:
         suggestion = await accept(db, services, suggestion)
     except LookupError as exc:
@@ -65,13 +73,15 @@ async def accept_suggestion(
 @router.post("/suggestions/{suggestion_id}/dismiss", response_model=SuggestionOut)
 async def dismiss_suggestion(suggestion_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
     """Not wanted. It is remembered, so the same thing is not proposed again."""
-    return await suggestion_out(db, await set_status(db, await _load(db, suggestion_id), "dismissed"))
+    suggestion = await _undecided(db, suggestion_id, "dismissed")
+    return await suggestion_out(db, await set_status(db, suggestion, "dismissed"))
 
 
 @router.post("/suggestions/{suggestion_id}/save", response_model=SuggestionOut)
 async def save_suggestion(suggestion_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
     """Keep it for later without making it part of the map."""
-    return await suggestion_out(db, await set_status(db, await _load(db, suggestion_id), "saved"))
+    suggestion = await _undecided(db, suggestion_id, "saved")
+    return await suggestion_out(db, await set_status(db, suggestion, "saved"))
 
 
 @router.post("/things/{thing_id}/suggest", response_model=list[SuggestionOut])

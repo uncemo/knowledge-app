@@ -502,9 +502,15 @@ async def test_the_agent_can_record_opinions_of_its_own(db, add, client):
     assert agent["is_agent"] and not agent["main"]
     [rent] = (await client.get("/things", params={"q": "rent splitting"})).json()
     page = (await client.get(f"/things/{rent['id']}")).json()
-    assert [(o["name"], o["relation"]) for o in page["opinions"]] == [
-        ("The rent app needs a way to handle late payers", "about")
+    assert [(o["name"], o["relation"], o["holder"]) for o in page["opinions"]] == [
+        ("The rent app needs a way to handle late payers", "about", "agent")
     ]
+    [held] = (await client.get("/things", params={"type": "opinion"})).json()
+    assert held["holder"] == "agent"
+    agent_page = (await client.get(f"/things/{agent['id']}")).json()
+    assert agent_page["lines"][0]["source"]["is_agent"]  # it shows as the assistant wherever it appears
+    nodes = {n["name"]: n for n in (await client.get("/graph")).json()["nodes"]}
+    assert nodes["Agent"]["is_agent"] and nodes[held["name"]]["holder"] == "agent"
 
     await add("again", again, ScriptedMapper(with_a_view))  # the same view is not recorded twice
     assert len(await lines(db)) == 2
