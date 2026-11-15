@@ -143,8 +143,11 @@ Attached objects hang off the main ones:
 - talk: anything someone said. A conversation, a phone call, a message, or a single remark \
 all count, whether the entry gives the exact words or only reports them ("Zed told me he \
 is thinking of quitting", "Quill said: never trust a quiet room"). Name a talk "Talk with \
-<the other people>" followed by " on <YYYY-MM-DD>" when the day is known, never including \
-the user's own name, so the same conversation is always the same object. List everyone in \
+<the other people> on <YYYY-MM-DD>", never including the user's own name. Every \
+conversation is its own talk, even two with the same person on the same day: set \
+"existing" on a talk only when the entry clearly adds to a conversation already recorded \
+("one more thing Zed said on that call"). If the entry does not say when it happened, use \
+today's date. List everyone in \
 it under people, the user included if they were part of it. List what the talk was about \
 under about: the companies, ideas, events and other people it concerned (a call where Zed \
 talks about leaving Nimbus is about Nimbus), and extract those too. What was said goes on \
@@ -152,7 +155,8 @@ the talk as facts, one per thing said, each naming who said it ("Zed said he is 
 of quitting his job at Nimbus").
 - place: a city, a venue, an address.
 - day: a specific day, named by its date as YYYY-MM-DD. Make one for the day of an event or \
-a talk, and put its ref in that event's or talk's day field. Make no day object for \
+a talk (for a talk with no stated date, today), and put its ref in that event's or talk's \
+day field. Make no day object for \
 anything else.
 - opinion: something the user themself thinks, believes or judges ("I think Zed should \
 stay"). Name it by the opinion in plain words ("Zed should stay in his job") and list \

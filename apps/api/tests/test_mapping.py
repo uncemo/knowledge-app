@@ -521,7 +521,8 @@ async def test_a_talk_with_nobody_valid_in_it_is_left_floating(db, add):
     )
     await add("overheard in Brighton: stay hungry", loose)
 
-    assert await lines(db) == []
+    [(talk, relation, day, _)] = await lines(db)  # only its date: nobody valid was in it
+    assert relation == "on" and talk == f"Talk overheard on {day}"
 
 
 async def test_a_day_is_only_ever_joined_to_an_event(db, add):
@@ -541,14 +542,70 @@ async def test_a_day_is_only_ever_joined_to_an_event(db, add):
         return map_update(
             new=[
                 new_line(t(ctx, "Zed"), "told me on", day),                       # person: no
-                new_line(t(ctx, "Talk with Zed"), "said on", day),                # only the filing step
+                new_line(next(x.handle for x in ctx.things if x.name.startswith("Talk with Zed")), "said on", day),  # filing step only
                 new_line(day, "was the day of", t(ctx, "Quill's birthday"), tags=["dates"]),  # backwards
             ]
         )
 
     await add("Zed said read more at Quill's birthday on Saturday", dated, ScriptedMapper(eager))
 
-    assert sorted(await lines(db)) == [
+    found = sorted(await lines(db))
+    talk = next(target for _, rel, target, _ in found if rel == "took part in")
+    today = talk.removeprefix("Talk with Zed on ")
+    assert found == sorted([
         ("Quill's birthday", "was the day of", "2026-11-07", ["dates"]),
-        ("Zed", "took part in", "Talk with Zed", ["talks"]),
+        ("Zed", "took part in", talk, ["talks"]),
+        (talk, "on", today, ["dates"]),  # dated by the note, never by a line the map step drew
+    ])
+
+
+async def test_a_talk_with_no_date_is_dated_by_the_note(db, add, client):
+    from app.services.pipeline import local_date
+    from app.models import Entry
+
+    undated = ScriptedExtractor(
+        lambda ctx: extraction(things=[thing("z", "Zed", existing=candidate(ctx, "Zed")),
+                                       thing("t", "Talk with Zed", type="talk", people=["z"])])
+    )
+    detail = await add("Zed once told me to read more", undated)
+
+    entry = await db.get(Entry, detail.id)
+    day = local_date(entry.created_at).isoformat()
+    [talk] = [x for x in detail.things if x.type == "talk"]
+    assert talk.name == f"Talk with Zed on {day}"
+    assert (f"Talk with Zed on {day}", "on", day, ["dates"]) in await lines(db)
+
+
+async def test_two_conversations_with_the_same_person_on_the_same_day_stay_separate(db, add, client):
+    def call(ctx):
+        return extraction(
+            things=[
+                thing("z", "Zed", existing=candidate(ctx, "Zed")),
+                thing("d", "2026-11-12", type="day", existing=candidate(ctx, "2026-11-12")),
+                thing("t", "Talk with Zed on 2026-11-12", type="talk", people=["z"], day="d"),
+            ]
+        )
+
+    await add("Zed called me on the 12th", ScriptedExtractor(call))
+    await add("Zed called again later on the 12th", ScriptedExtractor(call))
+    await add("and a third time", ScriptedExtractor(call))
+
+    talks = sorted(x["name"] for x in (await client.get("/things", params={"type": "talk"})).json())
+    assert talks == [
+        "Talk with Zed on 2026-11-12",
+        "Talk with Zed on 2026-11-12 (2)",
+        "Talk with Zed on 2026-11-12 (3)",
     ]
+    days = (await client.get("/things", params={"type": "day"})).json()
+    assert [d["name"] for d in days] == ["2026-11-12"]  # one day, not three
+    assert (await client.get("/suggestions", params={"kind": "duplicate"})).json() == []  # not asked
+    [zed] = (await client.get("/things", params={"q": "zed", "type": "person"})).json()
+    assert len((await client.get(f"/things/{zed['id']}")).json()["talks"]) == 3
+
+
+async def test_a_day_named_again_is_the_same_day_even_if_the_model_calls_it_new(db, add, client):
+    for text in ("party on the 7th", "another party on the 7th"):
+        await add(text, ScriptedExtractor(lambda ctx: extraction(things=[thing("d", "2026-11-07", type="day")])))
+
+    assert [d["name"] for d in (await client.get("/things", params={"type": "day"})).json()] == ["2026-11-07"]
+    assert (await client.get("/suggestions", params={"kind": "duplicate"})).json() == []

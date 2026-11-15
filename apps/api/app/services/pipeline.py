@@ -10,6 +10,7 @@ checked against what it was actually shown, and anything that does not resolve i
 
 import asyncio
 import logging
+import re
 import uuid
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -242,6 +243,7 @@ async def _save(
     created: set[uuid.UUID] = set()
     to_embed: dict[uuid.UUID, Thing] = {}
     possible_duplicates: list[tuple[Thing, Thing, str]] = []
+    talk_dates: dict[str, date] = {}  # new talks, by ref: the day they happened
     thing_tag_rows: set[tuple[uuid.UUID, uuid.UUID]] = set()
 
     # ---- things ----
@@ -257,10 +259,24 @@ async def _save(
         if thing is None:
             thing = new_in_entry.get((kind, normalize(name)))
 
+        if thing is None and kind == "day":
+            # A day is a date: the same date is always the same object.
+            thing = next((t for t in await find_by_exact_name(session, name) if t.type == "day"), None)
+
+        if thing is None and kind == "talk":
+            # Every conversation is its own talk, dated, even two with the same person on
+            # the same day. Its name carries the date, and a number if the name is taken.
+            talk_date = _talk_date(item, extraction, name, today)
+            if not _DATE.search(name):
+                name = f"{name} on {talk_date.isoformat()}"
+            name = await _free_talk_name(session, name, new_in_entry)
+            talk_dates[item.ref] = talk_date
+
         if thing is None:
             # The model says this is new. Check that claim before making a page.
             unsure_about = by_handle.get(item.possible_duplicate_of or "")
-            same_name = await find_by_exact_name(session, name)
+            # Talks are meant to share names ("Talk with Zed on ..."); that is not a duplicate.
+            same_name = [] if kind == "talk" else await find_by_exact_name(session, name)
             thing = Thing(
                 id=uuid.uuid4(),
                 name=name,
@@ -401,6 +417,9 @@ async def _save(
             day = by_ref.get(item.day)
             if day is not None and day.type == "day" and not await has_a_day(thing):
                 await join(thing, day, ON_DAY, ["dates"])
+        if thing.type == "talk" and item.ref in talk_dates and not await has_a_day(thing):
+            # No day given: a talk is always dated, by the note when nothing else says.
+            await join(thing, await _day(session, talk_dates[item.ref]), ON_DAY, ["dates"])
 
     if file_object is not None:
         relation = FILE_RELATIONS[file_object.type]
@@ -487,6 +506,47 @@ async def _save(
         )
 
     return list(mentioned.values())
+
+
+_DATE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+
+
+def _talk_date(item, extraction: Extraction, name: str, today: date) -> date:
+    """When a talk happened: its day object, else a date in its name, else the note's day."""
+    day_item = next((i for i in extraction.things if item.day and i.ref == item.day), None)
+    for text in (day_item.name if day_item else "", name):
+        found = _DATE.search(text or "")
+        if found:
+            parsed = _parse_date(found.group(1))
+            if parsed:
+                return parsed
+    return today
+
+
+async def _free_talk_name(session: AsyncSession, name: str, new_in_entry: dict) -> str:
+    """The name, or the name with (2), (3)... if a talk is already called that."""
+    taken = {
+        normalize(t.name)
+        for t in await session.scalars(
+            select(Thing).where(Thing.type == "talk", Thing.name.ilike(f"{name}%"))
+        )
+    } | {key for kind, key in new_in_entry if kind == "talk"}
+    candidate, n = name, 1
+    while normalize(candidate) in taken:
+        n += 1
+        candidate = f"{name} ({n})"
+    return candidate
+
+
+async def _day(session: AsyncSession, when: date) -> Thing:
+    """The day object for a date, made if it does not exist yet."""
+    name = when.isoformat()
+    day = next((t for t in await find_by_exact_name(session, name) if t.type == "day"), None)
+    if day is None:
+        day = Thing(id=uuid.uuid4(), name=name, type="day", aliases=[], name_keys=name_keys(name))
+        session.add(day)
+        await session.flush()
+    return day
 
 
 def thing_embedding_text(thing: Thing) -> str:
