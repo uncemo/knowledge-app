@@ -13,7 +13,8 @@
       "infoPlist": {
         "NSCameraUsageDescription": "Take a photo to save it as a note.",
         "NSPhotoLibraryUsageDescription": "Pick photos to save them as notes.",
-        "NSMicrophoneUsageDescription": "Record a voice note to save it."
+        "NSMicrophoneUsageDescription": "Record a voice note to save it.",
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "web": {
@@ -26,7 +27,9 @@
       "expo-image",
       [
         "expo-audio",
-        { "microphonePermission": "Record a voice note to save it." }
+        {
+          "microphonePermission": "Record a voice note to save it."
+        }
       ],
       [
         "expo-image-picker",
@@ -44,18 +47,24 @@
         "expo-splash-screen",
         {
           "backgroundColor": "#F7F7F5",
-          "dark": { "backgroundColor": "#0F0F0E" },
+          "dark": {
+            "backgroundColor": "#0F0F0E"
+          },
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
         }
-      ]
+      ],
+      "expo-asset"
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
     },
     "extra": {
-      "router": {}
+      "router": {},
+      "eas": {
+        "projectId": "df3ff7fe-f109-4be9-976c-9210bc408c9f"
+      }
     },
     "owner": "uncemo"
   }
