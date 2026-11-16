@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 import { GRAPH_LIMIT, useGraph } from '@/src/api';
 import {
   EmptyState,
@@ -12,11 +12,13 @@ import {
   TagChip,
   Text,
 } from '@/src/components/ui';
+import { adjacency, focusOf, fullName, peekCounts } from '@/src/features/more/graph/focus';
 import { MapCanvas } from '@/src/features/more/graph/MapCanvas';
 import { NodeCard } from '@/src/features/more/graph/NodeCard';
+import { PeekCard } from '@/src/features/more/graph/PeekCard';
 import { TagSheet } from '@/src/features/more/graph/TagSheet';
 import { cachedLayout, computeLayout, MAP_CAP, prepareMap, type Positions } from '@/src/features/more/graph/layout';
-import { formatCount, haptics } from '@/src/lib';
+import { formatCount, haptics, openThing, useReduceMotion } from '@/src/lib';
 import { useTheme } from '@/src/theme';
 
 /** DESIGN.md 4.9: type chips, in this order. */
@@ -33,6 +35,8 @@ const TYPE_OPTIONS = [
 ];
 
 const FOOTER_SPACE = 56;
+/** Room kept for the peek card before it has measured itself. */
+const PEEK_GUESS = 170;
 
 /** Map (DESIGN.md 4.9): the whole map, filtered by type (any) and tags (all). */
 export default function MapScreen() {
@@ -40,7 +44,12 @@ export default function MapScreen() {
   const [types, setTypes] = useState<string[]>([]);
   const [tags, setTags] = useState<string[]>([]);
   const [sheetOpen, setSheetOpen] = useState(false);
+  /** The full card (NodeCard) is open for this id. */
   const [picked, setPicked] = useState<string | null>(null);
+  /** The focused bubble: highlighted on the map, with the peek card. */
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const [peekH, setPeekH] = useState(0);
+  const reduceMotion = useReduceMotion();
   const filtered = types.length > 0 || tags.length > 0;
 
   const graph = useGraph({ types, tags, limit: GRAPH_LIMIT });
@@ -61,6 +70,25 @@ export default function MapScreen() {
     );
     return job.cancel;
   }, [data, layoutKey, filterKey, laid?.key]);
+  // Focus follows the data: a filter that hides the focused bubble clears it.
+  const adj = useMemo(() => (data ? adjacency(data) : null), [data]);
+  const focus = data && adj ? focusOf(data, adj, focusId) : null;
+  const focusNode = data && focus ? data.nodes[focus.index] : null;
+
+  const onTapMap = (id: string | null) => {
+    if (id && id === focusId) {
+      // A second tap on the focused bubble opens everything about it.
+      setPicked(id);
+      return;
+    }
+    if (id !== focusId) haptics.selection();
+    setFocusId(id);
+    if (id && Platform.OS === 'ios' && data) {
+      const n = data.nodes.find((x) => x.id === id);
+      if (n) AccessibilityInfo.announceForAccessibility(`${fullName(n)} focused`);
+    }
+  };
+
   const instant = data && layoutKey && laid?.key !== layoutKey ? cachedLayout(filterKey, data) : null;
   const positions = laid?.key === layoutKey ? laid.positions : instant;
 
@@ -118,8 +146,27 @@ export default function MapScreen() {
   } else {
     body = (
       <>
-        <MapCanvas data={data} positions={positions} bottomInset={data.capped ? FOOTER_SPACE : 0} onSelect={setPicked} />
-        {data.capped ? (
+        <MapCanvas
+          data={data}
+          positions={positions}
+          bottomInset={focusNode ? (peekH || PEEK_GUESS) + 20 : data.capped ? FOOTER_SPACE : 0}
+          focusId={focusNode ? focusNode.id : null}
+          onTap={onTapMap}
+          reduceMotion={reduceMotion}
+        />
+        {focusNode && focus ? (
+          <View style={styles.peek} pointerEvents="box-none">
+            <PeekCard
+              node={focusNode}
+              counts={peekCounts(data, focus)}
+              reduceMotion={reduceMotion}
+              onLayout={(e) => setPeekH(Math.round(e.nativeEvent.layout.height))}
+              onSeeAll={() => setPicked(focusNode.id)}
+              onOpen={() => openThing({ id: focusNode.id, type: focusNode.type })}
+              onClose={() => setFocusId(null)}
+            />
+          </View>
+        ) : data.capped ? (
           <View style={styles.footer} pointerEvents="none">
             <View
               style={[styles.pill, { backgroundColor: t.colors.surface, borderColor: t.colors.border, borderRadius: t.radii.pill }]}
@@ -197,4 +244,5 @@ const styles = StyleSheet.create({
   pill: { paddingHorizontal: 14, paddingVertical: 8, borderWidth: StyleSheet.hairlineWidth, maxWidth: 420 },
   center: { textAlign: 'center' },
   refreshing: { position: 'absolute', top: 10, right: 16 },
+  peek: { position: 'absolute', left: 12, right: 12, bottom: 12, alignItems: 'center' },
 });

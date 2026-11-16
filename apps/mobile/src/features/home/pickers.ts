@@ -3,7 +3,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { keepLocalCopy } from './draft';
-import { newId } from './turns';
+import { newId } from './ids';
 import type { Attachment } from './types';
 
 /** What a pick produced: attachments for the box, and one plain message when something went wrong. */

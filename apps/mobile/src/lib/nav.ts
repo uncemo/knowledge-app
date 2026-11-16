@@ -63,7 +63,7 @@ export async function openUrl(url: string): Promise<void> {
   }
 }
 
-/** "Tell the agent about this": Home with the box prefilled "About {name}: ". */
-export function tellAgent(name: string): void {
+/** "Add a note" on a page: Home with the box prefilled "About {name}: ". */
+export function addNoteAbout(name: string): void {
   toTab({ pathname: '/', params: { prefill: `About ${name}: ` } });
 }

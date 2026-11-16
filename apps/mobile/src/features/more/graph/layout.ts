@@ -24,12 +24,15 @@ export type MapNode = {
   type: string;
   main: boolean;
   is_self: boolean;
+  is_agent: boolean;
+  /** Opinions: whose it is. */
+  holder: 'self' | 'agent' | null;
   /** Visible lines (days left out). */
   degree: number;
   r: number;
 };
 
-export type MapEdge = { id: string; s: number; t: number };
+export type MapEdge = { id: string; s: number; t: number; relation: string };
 
 /** What the canvas draws: nodes and edges by index, before positions. */
 export type MapData = {
@@ -46,8 +49,15 @@ export type MapData = {
 
 export type Positions = { x: Float32Array; y: Float32Array };
 
-export function nodeRadius(main: boolean, degree: number): number {
-  return main ? 10 + Math.min(degree, 10) * 0.6 : 5;
+/**
+ * Bubble size: main objects (people, companies, ideas) clearly bigger, and both grow a little with
+ * how connected they are. The owner's own page is never small.
+ */
+export function nodeRadius(node: { main: boolean; is_self: boolean; is_agent: boolean }, degree: number): number {
+  if (node.is_self) return Math.max(17, 12 + Math.min(degree, 12) * 0.6);
+  if (node.main) return 11 + Math.min(degree, 12) * 0.6;
+  if (node.is_agent) return 9;
+  return 6.5 + Math.min(degree, 6) * 0.35;
 }
 
 /**
@@ -81,18 +91,28 @@ export function prepareMap(out: GraphOut, serverLimit: number): MapData {
   const index = new Map<string, number>();
   const nodes: MapNode[] = chosen.map((n, i) => {
     index.set(n.id, i);
-    return { id: n.id, name: n.name, type: n.type, main: n.main, is_self: n.is_self, degree: 0, r: 0 };
+    return {
+      id: n.id,
+      name: n.name,
+      type: n.type,
+      main: n.main,
+      is_self: n.is_self,
+      is_agent: !!n.is_agent || n.type === 'agent',
+      holder: n.holder ?? null,
+      degree: 0,
+      r: 0,
+    };
   });
   const edges: MapEdge[] = [];
   for (const e of edges0) {
     const s = index.get(e.source);
     const t = index.get(e.target);
     if (s === undefined || t === undefined) continue;
-    edges.push({ id: e.id, s, t });
+    edges.push({ id: e.id, s, t, relation: e.relation });
     nodes[s].degree += 1;
     nodes[t].degree += 1;
   }
-  for (const n of nodes) n.r = nodeRadius(n.main, n.degree);
+  for (const n of nodes) n.r = nodeRadius(n, n.degree);
 
   const signature = `${nodes.map((n) => n.id).join(',')}|${edges.map((e) => e.id).join(',')}`;
   return {
@@ -165,11 +185,11 @@ export function computeLayout(
       .force(
         'link',
         forceLink<SimNode, SimulationLinkDatum<SimNode>>(links)
-          .distance((l) => 34 + ((l.source as SimNode).r + (l.target as SimNode).r))
+          .distance((l) => 42 + ((l.source as SimNode).r + (l.target as SimNode).r))
           .strength(0.6),
       )
       .force('charge', forceManyBody<SimNode>().strength((d) => -40 - d.r * 6).distanceMax(600))
-      .force('collide', forceCollide<SimNode>().radius((d) => d.r + 6).iterations(1))
+      .force('collide', forceCollide<SimNode>().radius((d) => d.r + 10).iterations(1))
       .force('x', forceX<SimNode>(0).strength(0.04))
       .force('y', forceY<SimNode>(0).strength(0.04))
       .stop();

@@ -11,7 +11,6 @@ import { useSession } from '@/src/storage/session';
 import { api } from './endpoints';
 import { isApiError } from './errors';
 import type {
-  AgentIn,
   AskIn,
   CaptureIn,
   EntryDetail,
@@ -246,18 +245,6 @@ export function useRetryEntries() {
   return useMutation({
     mutationFn: api.retryEntries,
     onSuccess: () => invalidateAfterWrite(qc),
-  });
-}
-
-/** POST /agent. Refreshes what it may have changed. Never retried automatically. */
-export function useAgent() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (body: AgentIn) => api.agent(body),
-    onSuccess: (out) => {
-      if (out.did.length || out.saved_entry_ids.length) void invalidateAfterWrite(qc);
-      else if (out.pending.length) void invalidateSuggestions(qc);
-    },
   });
 }
 

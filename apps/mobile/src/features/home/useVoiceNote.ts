@@ -10,7 +10,7 @@ import {
   type RecordingOptions,
 } from 'expo-audio';
 import { keepLocalCopy } from './draft';
-import { newId } from './turns';
+import { newId } from './ids';
 import type { Attachment } from './types';
 
 /** AAC .m4a, mono, 64 kbps (DESIGN.md 4.1). The web build records what the browser can. */

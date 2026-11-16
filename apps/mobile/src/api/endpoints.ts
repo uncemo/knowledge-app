@@ -1,8 +1,6 @@
 import { request, TIMEOUTS, uploadForm } from './client';
 import type {
-  AgentIn,
   AgentLogOut,
-  AgentOut,
   AskIn,
   AskOut,
   CaptureIn,
@@ -45,7 +43,6 @@ export const api = {
 
   retryEntries: () => request<{ requeued: number }>('/entries/retry', { method: 'POST' }),
 
-  agent: (body: AgentIn) => request<AgentOut>('/agent', { method: 'POST', body, ai: true, timeout: TIMEOUTS.ai }),
 
   agentLog: (limit = 50) => request<AgentLogOut[]>('/agent/log', { query: { limit } }),
 

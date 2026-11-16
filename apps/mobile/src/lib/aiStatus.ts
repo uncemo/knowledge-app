@@ -44,7 +44,7 @@ export function useAiStatus(): { unavailable: boolean } {
 }
 
 /** Exact copy for the banner (DESIGN.md 4). */
-export const AI_OFF_TEXT = "The assistant isn't set up on your server yet.";
+export const AI_OFF_TEXT = "Notes can't be filed yet: the AI isn't set up on your server.";
 
 /** A note waiting longer than this is not "about to be filed": the assistant is not getting to it. */
 export const LONG_WAIT_MS = 10 * 60_000;

@@ -122,7 +122,7 @@ export function Composer({ inputRef, busy, sendingIds = [], error, onSend, onVoi
         ref={inputRef}
         value={draft.text}
         onChangeText={setDraftText}
-        placeholder="Write anything: a note, a question, a correction"
+        placeholder="Write anything: a thought, who you met, an idea"
         placeholderTextColor={t.colors.textFaint}
         multiline
         autoFocus={false}

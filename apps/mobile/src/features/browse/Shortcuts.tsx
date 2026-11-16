@@ -7,7 +7,7 @@ import { Banner, Button, SuggestionCard, Text } from '@/src/components/ui';
 import { AI_OFF_TEXT } from '@/src/lib/aiStatus';
 import { toAppError } from '@/src/lib/errors';
 import { useReduceMotion } from '@/src/lib/motion';
-import { openSuggestions, tellAgent } from '@/src/lib/nav';
+import { addNoteAbout, openSuggestions } from '@/src/lib/nav';
 import { useTheme } from '@/src/theme';
 
 type Result =
@@ -28,7 +28,7 @@ export type ShortcutsProps = {
 };
 
 /**
- * "Tell the agent", "Ideas from this", "Who's relevant" (DESIGN.md 4.5) and the inline block
+ * "Add a note", "Ideas from this", "Who's relevant" (DESIGN.md 4.5) and the inline block
  * with what came back. Nothing here edits the page: suggestions are decided in their cards.
  */
 export function Shortcuts({ thingId, name, hideSuggest }: ShortcutsProps) {
@@ -92,11 +92,11 @@ export function Shortcuts({ thingId, name, hideSuggest }: ShortcutsProps) {
     <View style={{ marginTop: t.spacing.lg }}>
       <View style={styles.row}>
         <Button
-          label="Tell the agent"
-          icon="chatbubble-outline"
+          label="Add a note"
+          icon="create-outline"
           variant="secondary"
           size="sm"
-          onPress={() => tellAgent(name)}
+          onPress={() => addNoteAbout(name)}
           disabled={!!running}
           accessibilityHint="Opens Home with the box ready to write about this page"
         />

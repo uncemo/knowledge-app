@@ -11,25 +11,20 @@ import { openSettings } from '@/src/lib/nav';
 import { useTheme } from '@/src/theme';
 import { Composer } from './Composer';
 import { getDraft, restoreDraft, setDraftText } from './draft';
-import { FadeIn } from './FadeIn';
 import { FailedNotes } from './FailedNotes';
-import { clearTurns, useTurns } from './turns';
-import { TurnCard } from './TurnCard';
 import type { Attachment } from './types';
 import { useSend } from './useSend';
 
 const FEED_POLL_MS = 10_000;
 const FEED_POLL_MAX_MS = 5 * 60_000;
 
-/** Home (DESIGN.md 4.1): the one box, this conversation, and recent notes. */
+/** Home: the one box for anything, and recent notes. */
 export function HomeScreen() {
   const t = useTheme();
   const inputRef = useRef<TextInput>(null);
-  const turns = useTurns();
-  const { send, sendAttachment, retryTurn, saveTurnAsNote, busy, sendingIds, boxError } = useSend();
+  const { send, sendAttachment, busy, sendingIds, boxError } = useSend();
   const feed = useEntries();
   const entries = useMemo(() => feed.data?.pages.flat() ?? [], [feed.data]);
-  const newestFirst = useMemo(() => turns.slice().reverse(), [turns]);
 
   useFeedPolling(entries);
   usePrefill(inputRef);
@@ -37,7 +32,7 @@ export function HomeScreen() {
   const failed = entries.filter((e) => e.status === 'failed').length;
   const firstLoad = feed.isPending;
   const feedError = feed.isError && !entries.length;
-  const isEmpty = !firstLoad && !feed.isError && entries.length === 0 && turns.length === 0;
+  const isEmpty = !firstLoad && !feed.isError && entries.length === 0;
 
   const onVoice = useCallback((a: Attachment) => void sendAttachment(a), [sendAttachment]);
   const [refreshing, setRefreshing] = useState(false);
@@ -52,24 +47,11 @@ export function HomeScreen() {
 
   const header = (
     <View>
-      {newestFirst.length ? (
-        <View style={{ marginTop: t.spacing.section, gap: t.spacing.md }}>
-          <Text variant="headline" accessibilityRole="header">
-            This conversation
-          </Text>
-          {newestFirst.map((turn) => (
-            <FadeIn key={turn.id}>
-              <TurnCard turn={turn} actions={{ onRetry: retryTurn, onSaveAsNote: saveTurnAsNote, busy }} />
-            </FadeIn>
-          ))}
-        </View>
-      ) : null}
-
       {isEmpty ? (
         <EmptyState
           icon="sparkles-outline"
           title="Start with anything"
-          body="Write a thought, who you met, an idea, or a question. Add a photo, a PDF or a voice note. It will be filed for you."
+          body="Write a thought, who you met, or an idea. Add a photo, a PDF or a voice note. It will be filed for you."
         />
       ) : (
         <View style={{ marginTop: t.spacing.section, marginBottom: t.spacing.xs }}>
@@ -89,14 +71,7 @@ export function HomeScreen() {
       <View style={styles.top}>
         <Header
           title="Knowledge"
-          right={
-            <>
-              {turns.length && !busy ? (
-                <IconButton icon="create-outline" accessibilityLabel="New conversation" onPress={clearTurns} />
-              ) : null}
-              <IconButton icon="settings-outline" accessibilityLabel="Settings" onPress={openSettings} />
-            </>
-          }
+          right={<IconButton icon="settings-outline" accessibilityLabel="Settings" onPress={openSettings} />}
           below={<AiBanner />}
         />
         <Composer inputRef={inputRef} busy={busy} sendingIds={sendingIds} error={boxError} onSend={() => void send()} onVoice={onVoice} />
@@ -188,7 +163,7 @@ async function pollNewestPage(qc: QueryClient, filingIds: string[]): Promise<voi
 }
 
 /**
- * "Tell the agent about this": Home opens with `prefill`. Empty box: set it and focus with
+ * "Add a note" on a page: Home opens with `prefill`. Empty box: set it and focus with
  * the cursor at the end; otherwise add it on a new line. The param is cleared after use.
  */
 function usePrefill(inputRef: React.RefObject<TextInput | null>) {
