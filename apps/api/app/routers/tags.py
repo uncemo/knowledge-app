@@ -13,6 +13,7 @@ from app.schemas import (
     GraphEdge,
     GraphNode,
     GraphOut,
+    GroupsOut,
     LinkOut,
     TagCount,
     TagMergeIn,
@@ -20,6 +21,7 @@ from app.schemas import (
     ThingRef,
 )
 from app.services.tags import merge_tag
+from app.services import graph as graph_views
 from app.services.things import list_things, opinion_holders
 from app.text import is_main, normalize_tag, normalize_type
 
@@ -221,3 +223,36 @@ async def graph(
             for link in links
         ],
     )
+
+
+@router.get("/graph/around/{thing_id}", response_model=GraphOut)
+async def graph_around(
+    thing_id: uuid.UUID,
+    depth: int = Query(2, ge=1, le=3),
+    limit: int = Query(150, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+):
+    """The map around one page: it, what it is joined to, and what those are joined to."""
+    out = await graph_views.around(db, thing_id, depth, limit)
+    if out is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Thing not found")
+    return out
+
+
+@router.get("/graph/groups", response_model=GroupsOut)
+async def graph_groups(db: AsyncSession = Depends(get_db)):
+    """The zoomed-out overview: the groups the map falls into, and how they connect."""
+    return (await graph_views.grouping(db)).out
+
+
+@router.get("/graph/groups/{group_id}", response_model=GraphOut)
+async def graph_group(
+    group_id: str,
+    limit: int = Query(200, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+):
+    """The pages in one group. Small things are counted on their page, not drawn."""
+    out = await graph_views.group_members(db, group_id, limit)
+    if out is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such group")
+    return out

@@ -87,5 +87,6 @@ async def test_the_graph_returns_nodes_and_lines_and_filters_combine(client, add
     typed = (await client.get("/graph", params=[("types", "Companies"), ("types", "idea")])).json()
     assert {n["name"] for n in typed["nodes"]} == {"Nimbus", "Rent splitting app"}
 
-    assert (await client.get("/graph", params={"tags": "nothing"})).json() == {"nodes": [], "edges": []}
+    empty = (await client.get("/graph", params={"tags": "nothing"})).json()
+    assert empty["nodes"] == [] and empty["edges"] == []
     assert (await client.get("/graph", headers={"Authorization": "Bearer no"})).status_code == 401

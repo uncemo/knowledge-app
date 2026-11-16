@@ -209,6 +209,9 @@ class GraphNode(BaseModel):
     holder: Holder | None = None  # for an opinion: whose it is
     tags: list[str] = []
     lines: int = 0  # how many lines it has within this view
+    depth: int | None = None  # steps from the centre, in a map around one page
+    hidden: int = 0  # small things joined to it (talks, photos...) left out of this view
+    group: str | None = None  # which overview group it belongs to
 
 
 class GraphEdge(BaseModel):
@@ -222,6 +225,32 @@ class GraphEdge(BaseModel):
 class GraphOut(BaseModel):
     nodes: list[GraphNode]
     edges: list[GraphEdge]
+    center: uuid.UUID | None = None  # set for a map around one page
+    total: int | None = None  # how many there were before the view was cut down
+
+
+class GraphGroup(BaseModel):
+    """A cluster of closely connected pages, for the zoomed-out overview."""
+
+    id: str
+    label: str
+    size: int  # every page in it, small ones included
+    main: int  # people, companies and ideas in it
+    kinds: dict[str, int] = {}
+    tags: list[str] = []  # its most common tags
+    top: list[ThingRef] = []  # its best connected pages
+
+
+class GroupEdge(BaseModel):
+    source: str
+    target: str
+    weight: int  # how many lines run between the two groups
+
+
+class GroupsOut(BaseModel):
+    groups: list[GraphGroup]
+    edges: list[GroupEdge]
+    self_id: uuid.UUID | None = None  # my own page sits apart: it touches everything
 
 
 class AgentIn(BaseModel):
