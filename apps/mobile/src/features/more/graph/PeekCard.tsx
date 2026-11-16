@@ -11,6 +11,8 @@ export type PeekCardProps = {
   counts: string;
   onSeeAll: () => void;
   onOpen: () => void;
+  /** Re-centre the map on this page; left out when the map is already around it. */
+  onCentre?: () => void;
   onClose: () => void;
   onLayout?: (e: LayoutChangeEvent) => void;
   reduceMotion?: boolean;
@@ -20,7 +22,7 @@ export type PeekCardProps = {
  * The compact card at the bottom of the map for the focused bubble: what it is, what it is joined
  * to, and two ways in. It stays mounted while focus moves between bubbles, so only its text changes.
  */
-export function PeekCard({ node, counts, onSeeAll, onOpen, onClose, onLayout, reduceMotion }: PeekCardProps) {
+export function PeekCard({ node, counts, onSeeAll, onOpen, onCentre, onClose, onLayout, reduceMotion }: PeekCardProps) {
   const t = useTheme();
   const k = t.kind(node.is_agent ? 'agent' : node.type);
   const name = fullName(node);
@@ -64,11 +66,30 @@ export function PeekCard({ node, counts, onSeeAll, onOpen, onClose, onLayout, re
             </Text>
           </View>
         </Pressable>
-        <IconButton icon="close" accessibilityLabel="Close, show the whole map" onPress={onClose} style={styles.close} />
+        <View style={[styles.row, styles.corner]}>
+          <IconButton icon="open-outline" tone="muted" accessibilityLabel="Open page" onPress={onOpen} />
+          <IconButton icon="close" tone="muted" accessibilityLabel="Close, show the whole map" onPress={onClose} />
+        </View>
       </View>
       <View style={[styles.row, { gap: t.spacing.sm }]}>
-        <Button label="See everything" icon="albums-outline" size="sm" onPress={onSeeAll} style={styles.grow} />
-        <Button label="Open page" icon="arrow-forward" size="sm" variant="secondary" onPress={onOpen} style={styles.grow} />
+        {onCentre ? (
+          <Button
+            label="Centre here"
+            icon="locate-outline"
+            size="sm"
+            onPress={onCentre}
+            accessibilityHint="Shows the map around this page"
+            style={styles.grow}
+          />
+        ) : null}
+        <Button
+          label="See everything"
+          icon="albums-outline"
+          size="sm"
+          variant={onCentre ? 'secondary' : 'primary'}
+          onPress={onSeeAll}
+          style={styles.grow}
+        />
       </View>
     </Animated.View>
   );
@@ -81,5 +102,5 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center' },
   grow: { flex: 1 },
   counts: { marginTop: 2 },
-  close: { alignSelf: 'flex-start', marginTop: -6, marginRight: -6 },
+  corner: { alignSelf: 'flex-start', marginTop: -6, marginRight: -6 },
 });

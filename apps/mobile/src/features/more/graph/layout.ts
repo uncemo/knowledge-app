@@ -8,11 +8,11 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from 'd3-force';
-import type { GraphEdge, GraphNode, GraphOut } from '@/src/api';
+import type { GraphEdge, GraphGroup, GraphNode, GraphOut, GroupsOut } from '@/src/api';
 import { isDay } from '@/src/lib';
 
-/** DESIGN.md 4.9: up to 300 shown; past that the best-connected 300. */
-export const MAP_CAP = 300;
+/** Safety cap on what one view draws (the server already limits its maps). */
+export const MAP_CAP = 500;
 const MAX_TICKS = 300;
 const TICKS_PER_CHUNK = 10;
 /** Fewer ticks when most nodes already have a position from before. */
@@ -30,19 +30,25 @@ export type MapNode = {
   /** Visible lines (days left out). */
   degree: number;
   r: number;
+  /** Small things joined to it that this view leaves out ("+N"). */
+  hidden: number;
+  /** Overview only: this bubble is a group of `count` pages. */
+  group?: { count: number; main: number; kinds: Record<string, number>; tags: string[]; top: string[] };
 };
 
-export type MapEdge = { id: string; s: number; t: number; relation: string };
+/** `weight`: lines between two groups in the overview (1 for a plain line). */
+export type MapEdge = { id: string; s: number; t: number; relation: string; weight: number };
 
 /** What the canvas draws: nodes and edges by index, before positions. */
 export type MapData = {
   nodes: MapNode[];
   edges: MapEdge[];
-  /** Pages that matched, days left out (before the cap). */
+  /** How many there were before the server cut the view down (days left out of nothing). */
   total: number;
-  /** The server cut the list at its limit ("more than 5,000"). */
-  serverCut: boolean;
-  capped: boolean;
+  /** The view shows fewer than `total`. */
+  cut: boolean;
+  /** Index of the centre page in a map around one page, else -1. */
+  center: number;
   /** Changes when the drawn set changes; used to reuse a layout. */
   signature: string;
 };
@@ -60,36 +66,19 @@ export function nodeRadius(node: { main: boolean; is_self: boolean; is_agent: bo
   return 6.5 + Math.min(degree, 6) * 0.35;
 }
 
-/**
- * Days and their lines go first (rule 10). Then, over the cap, keep the nodes with the most
- * lines (main objects first on ties) and the lines between them. O(n log n), no layout work.
- */
-export function prepareMap(out: GraphOut, serverLimit: number): MapData {
-  const all = out.nodes.filter((n) => !isDay(n.type));
+/** A group bubble grows with the square root of its size, so area follows page count. */
+export function groupRadius(size: number): number {
+  return Math.min(64, 20 + Math.sqrt(Math.max(1, size)) * 5);
+}
+
+/** Days and their lines go first (rule 10); then index the rest for drawing. */
+export function prepareMap(out: GraphOut): MapData {
+  const all = out.nodes.filter((n) => !isDay(n.type)).slice(0, MAP_CAP);
   const keep = new Set(all.map((n) => n.id));
   const edges0: GraphEdge[] = out.edges.filter((e) => e.source !== e.target && keep.has(e.source) && keep.has(e.target));
 
-  const degree = new Map<string, number>();
-  for (const e of edges0) {
-    degree.set(e.source, (degree.get(e.source) ?? 0) + 1);
-    degree.set(e.target, (degree.get(e.target) ?? 0) + 1);
-  }
-
-  let chosen: GraphNode[] = all;
-  const capped = all.length > MAP_CAP;
-  if (capped) {
-    chosen = [...all]
-      .sort((a, b) => {
-        const d = (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0);
-        if (d) return d;
-        if (a.main !== b.main) return a.main ? -1 : 1;
-        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-      })
-      .slice(0, MAP_CAP);
-  }
-
   const index = new Map<string, number>();
-  const nodes: MapNode[] = chosen.map((n, i) => {
+  const nodes: MapNode[] = all.map((n: GraphNode, i) => {
     index.set(n.id, i);
     return {
       id: n.id,
@@ -101,6 +90,7 @@ export function prepareMap(out: GraphOut, serverLimit: number): MapData {
       holder: n.holder ?? null,
       degree: 0,
       r: 0,
+      hidden: n.hidden ?? 0,
     };
   });
   const edges: MapEdge[] = [];
@@ -108,21 +98,59 @@ export function prepareMap(out: GraphOut, serverLimit: number): MapData {
     const s = index.get(e.source);
     const t = index.get(e.target);
     if (s === undefined || t === undefined) continue;
-    edges.push({ id: e.id, s, t, relation: e.relation });
+    edges.push({ id: e.id, s, t, relation: e.relation, weight: 1 });
     nodes[s].degree += 1;
     nodes[t].degree += 1;
   }
   for (const n of nodes) n.r = nodeRadius(n, n.degree);
 
-  const signature = `${nodes.map((n) => n.id).join(',')}|${edges.map((e) => e.id).join(',')}`;
+  const total = Math.max(out.total ?? 0, nodes.length);
   return {
     nodes,
     edges,
-    total: all.length,
-    serverCut: out.nodes.length >= serverLimit,
-    capped,
-    signature: hash(signature),
+    total,
+    cut: total > nodes.length,
+    center: out.center ? (index.get(out.center) ?? -1) : -1,
+    signature: signatureOf(nodes, edges),
   };
+}
+
+/** The overview: one bubble per group, lines weighted by how many lines run between groups. */
+export function prepareGroups(out: GroupsOut): MapData {
+  const index = new Map<string, number>();
+  const nodes: MapNode[] = out.groups.map((g: GraphGroup, i) => {
+    index.set(g.id, i);
+    // Coloured by what it holds most of among the main kinds, else by what it holds most of.
+    const ranked = Object.entries(g.kinds).sort((a, b) => b[1] - a[1]);
+    const lead = ranked.find(([k]) => k === 'person' || k === 'company' || k === 'idea') ?? ranked[0];
+    return {
+      id: g.id,
+      name: g.label,
+      type: lead?.[0] ?? 'person',
+      main: true,
+      is_self: false,
+      is_agent: false,
+      holder: null,
+      degree: 0,
+      r: groupRadius(g.size),
+      hidden: 0,
+      group: { count: g.size, main: g.main, kinds: g.kinds, tags: g.tags, top: g.top.map((x) => x.name) },
+    };
+  });
+  const edges: MapEdge[] = [];
+  for (const e of out.edges) {
+    const s = index.get(e.source);
+    const t = index.get(e.target);
+    if (s === undefined || t === undefined || s === t) continue;
+    edges.push({ id: `${e.source}~${e.target}`, s, t, relation: '', weight: e.weight });
+    nodes[s].degree += 1;
+    nodes[t].degree += 1;
+  }
+  return { nodes, edges, total: nodes.length, cut: false, center: -1, signature: signatureOf(nodes, edges) };
+}
+
+function signatureOf(nodes: MapNode[], edges: MapEdge[]): string {
+  return hash(`${nodes.map((n) => n.id).join(',')}|${edges.map((e) => e.id).join(',')}`);
 }
 
 /** A short stable hash (djb2) so cache keys stay small. */
@@ -176,6 +204,32 @@ export function computeLayout(
       simIndex[i] = simNodes.length;
       simNodes.push({ i, r: node.r, x: p?.[0], y: p?.[1] });
     });
+    // New pages start next to a neighbour that was already on screen, so they grow out of it.
+    if (prev && warm > 0) {
+      for (const e of data.edges) {
+        for (const [a, b] of [
+          [e.s, e.t],
+          [e.t, e.s],
+        ]) {
+          const sa = simNodes[simIndex[a]];
+          const sb = simNodes[simIndex[b]];
+          if (sa && sb && sa.x === undefined && sb.x !== undefined && sb.y !== undefined) {
+            const angle = (a * 2.399963) % (2 * Math.PI);
+            sa.x = sb.x + Math.cos(angle) * 12;
+            sa.y = sb.y + Math.sin(angle) * 12;
+          }
+        }
+      }
+    }
+    // A map around one page keeps that page still: where it was before, or the middle.
+    let pin: { x: number; y: number } | null = null;
+    if (data.center >= 0 && simIndex[data.center] >= 0) {
+      const c = simNodes[simIndex[data.center]];
+      const p = prev?.get(data.nodes[data.center].id);
+      pin = { x: p?.[0] ?? 0, y: p?.[1] ?? 0 };
+      c.fx = pin.x;
+      c.fy = pin.y;
+    }
     const links: SimulationLinkDatum<SimNode>[] = data.edges.map((e) => ({
       source: simIndex[e.s],
       target: simIndex[e.t],
@@ -190,8 +244,8 @@ export function computeLayout(
       )
       .force('charge', forceManyBody<SimNode>().strength((d) => -40 - d.r * 6).distanceMax(600))
       .force('collide', forceCollide<SimNode>().radius((d) => d.r + 10).iterations(1))
-      .force('x', forceX<SimNode>(0).strength(0.04))
-      .force('y', forceY<SimNode>(0).strength(0.04))
+      .force('x', forceX<SimNode>(pin?.x ?? 0).strength(0.04))
+      .force('y', forceY<SimNode>(pin?.y ?? 0).strength(0.04))
       .stop();
 
     const mostlyWarm = simNodes.length > 0 && warm / simNodes.length > 0.8;
@@ -209,7 +263,7 @@ export function computeLayout(
           setTimeout(step, 0);
           return;
         }
-        const positions = finish(data, simNodes, connected);
+        const positions = finish(data, simNodes, connected, pin);
         const byId = new Map<string, [number, number]>();
         data.nodes.forEach((node, i) => byId.set(node.id, [positions.x[i], positions.y[i]]));
         cache.set(filterKey, { signature: data.signature, byId, positions });
@@ -224,7 +278,7 @@ export function computeLayout(
 }
 
 /** Copy simulation positions out, centre them, and put unconnected nodes on rings around. */
-function finish(data: MapData, simNodes: SimNode[], connected: Uint8Array): Positions {
+function finish(data: MapData, simNodes: SimNode[], connected: Uint8Array, pin: { x: number; y: number } | null): Positions {
   const n = data.nodes.length;
   const x = new Float32Array(n);
   const y = new Float32Array(n);
@@ -234,7 +288,11 @@ function finish(data: MapData, simNodes: SimNode[], connected: Uint8Array): Posi
     cx += s.x ?? 0;
     cy += s.y ?? 0;
   }
-  if (simNodes.length) {
+  if (pin) {
+    // Keep the pinned centre where it was: no re-centring.
+    cx = 0;
+    cy = 0;
+  } else if (simNodes.length) {
     cx /= simNodes.length;
     cy /= simNodes.length;
   }
@@ -244,7 +302,7 @@ function finish(data: MapData, simNodes: SimNode[], connected: Uint8Array): Posi
     const py = (s.y ?? 0) - cy;
     x[s.i] = px;
     y[s.i] = py;
-    maxR = Math.max(maxR, Math.hypot(px, py) + s.r);
+    maxR = Math.max(maxR, Math.hypot(px - (pin?.x ?? 0), py - (pin?.y ?? 0)) + s.r);
   }
 
   const loose: number[] = [];
@@ -258,6 +316,8 @@ function finish(data: MapData, simNodes: SimNode[], connected: Uint8Array): Posi
   });
   const SPACING = 44;
   let ring = simNodes.length ? maxR + 60 : loose.length > 1 ? 60 : 0;
+  const ox = pin?.x ?? 0;
+  const oy = pin?.y ?? 0;
   let placed = 0;
   while (placed < loose.length) {
     const capacity = ring === 0 ? 1 : Math.max(6, Math.floor((2 * Math.PI * ring) / SPACING));
@@ -265,8 +325,8 @@ function finish(data: MapData, simNodes: SimNode[], connected: Uint8Array): Posi
     for (let j = 0; j < count; j++) {
       const a = (j / count) * 2 * Math.PI - Math.PI / 2;
       const i = loose[placed + j];
-      x[i] = Math.cos(a) * ring;
-      y[i] = Math.sin(a) * ring;
+      x[i] = ox + Math.cos(a) * ring;
+      y[i] = oy + Math.sin(a) * ring;
     }
     placed += count;
     ring = ring === 0 ? 60 : ring + SPACING;

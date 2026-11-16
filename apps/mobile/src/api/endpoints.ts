@@ -8,6 +8,7 @@ import type {
   EntryOut,
   GraphOut,
   GraphParams,
+  GroupsOut,
   SuggestionKind,
   SuggestionOut,
   SuggestionStatus,
@@ -71,6 +72,17 @@ export const api = {
 
   graph: (params: GraphParams = {}) =>
     request<GraphOut>('/graph', { query: { tags: params.tags, types: params.types, limit: params.limit } }),
+
+  /** The map around one page: up to `depth` steps out (1-3), closest `limit` pages. */
+  graphAround: (id: string, opts: { depth?: number; limit?: number } = {}) =>
+    request<GraphOut>(`/graph/around/${enc(id)}`, { query: { depth: opts.depth, limit: opts.limit } }),
+
+  /** The zoomed-out overview: clusters of pages and the lines between them. */
+  graphGroups: () => request<GroupsOut>('/graph/groups'),
+
+  /** One overview group's pages as a map. */
+  graphGroup: (groupId: string, limit?: number) =>
+    request<GraphOut>(`/graph/groups/${enc(groupId)}`, { query: { limit } }),
 
   suggestions: (status: SuggestionStatus = 'pending', opts: { kind?: SuggestionKind; limit?: number } = {}) =>
     request<SuggestionOut[]>('/suggestions', { query: { status, kind: opts.kind, limit: opts.limit } }),

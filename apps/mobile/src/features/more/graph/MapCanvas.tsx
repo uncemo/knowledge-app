@@ -65,6 +65,22 @@ export type MapCanvasProps = {
   onTap: (id: string | null) => void;
   /** Jump instead of glide (Reduce Motion). */
   reduceMotion?: boolean;
+  /** Pinching or scrolling far out past the fitted view (used to switch to the overview). */
+  onZoomOutFar?: () => void;
+};
+
+const MOVE_MS = 480;
+
+type Move = {
+  /** The layout being moved to. */
+  to: Positions;
+  /** Where each node of the new layout starts. */
+  from: Positions;
+  /** Pages that left: drawn where they were, fading out. */
+  ghosts: BubbleShapes | null;
+  /** No page stayed: fade the new map in instead of sliding. */
+  fadeIn: boolean;
+  t: number;
 };
 
 /**
@@ -74,7 +90,7 @@ export type MapCanvasProps = {
  * changes. Focus dims the whole base drawing with one opacity and redraws only the focused
  * neighbourhood on top.
  */
-export function MapCanvas({ data, positions, bottomInset = 0, focusId, onTap, reduceMotion = false }: MapCanvasProps) {
+export function MapCanvas({ data, positions: target, bottomInset = 0, focusId, onTap, reduceMotion = false, onZoomOutFar }: MapCanvasProps) {
   const t = useTheme();
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [view, setView] = useState<View3>({ x: 0, y: 0, k: 1 });
@@ -84,6 +100,32 @@ export function MapCanvas({ data, positions, bottomInset = 0, focusId, onTap, re
   const containerRef = useRef<View>(null);
   useEffect(() => () => ctl.dispose(), [ctl]);
 
+  const palette = useMemo(() => paletteOf(t), [t]);
+
+  // ---- moving between layouts: pages that stay slide, new ones grow out of a neighbour that was
+  // already there, pages that left fade out. Reduce Motion: fades only.
+  const [last, setLast] = useState<{ data: MapData; positions: Positions } | null>(null);
+  const [move, setMove] = useState<Move | null>(null);
+  if (last?.positions !== target) {
+    setLast({ data, positions: target });
+    if (last && size.w) setMove(startMove(last.data, last.positions, data, target, palette, reduceMotion));
+    else setMove(null);
+  }
+  useEffect(() => {
+    if (!move || move.t >= 1) return;
+    const start = Date.now() - move.t * MOVE_MS;
+    let raf = requestAnimationFrame(function step() {
+      const u = Math.min(1, (Date.now() - start) / MOVE_MS);
+      setMove((m) => (m && m.to === move.to ? { ...m, t: u } : m));
+      if (u < 1) raf = requestAnimationFrame(step);
+    });
+    return () => cancelAnimationFrame(raf);
+    // Restart only for a new move, not for each frame of it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [move?.to]);
+  const moving = !!move && move.t < 1;
+  const positions = useMemo(() => (move && move.t < 1 ? lerpPositions(move.from, move.to, ease(move.t)) : target), [move, target]);
+
   const adj = useMemo(() => adjacency(data), [data]);
   const focus = useMemo(() => focusOf(data, adj, focusId), [data, adj, focusId]);
 
@@ -92,11 +134,29 @@ export function MapCanvas({ data, positions, bottomInset = 0, focusId, onTap, re
     ctl.animateTo(fitView(data, positions, size.w, size.h - bottomInset), reduceMotion ? 0 : CENTRE_MS);
   }, [ctl, data, positions, size.w, size.h, bottomInset, reduceMotion]);
 
-  // Fit once per new layout (a refetch with the same layout keeps where the owner was).
-  if (size.w && size.h && fittedFor !== positions) {
-    setFittedFor(positions);
-    ctl.set(fitView(data, positions, size.w, size.h - bottomInset), true);
+  // Fit once per new layout (a refetch with the same layout keeps where the owner was): a jump the
+  // first time, a glide when moving from one map to the next.
+  if (size.w && size.h && fittedFor !== target) {
+    const v = fitView(data, target, size.w, size.h - bottomInset);
+    if (fittedFor && !reduceMotion) ctl.animateTo(v, MOVE_MS);
+    else ctl.set(v, true);
+    setFittedFor(target);
   }
+
+  // Far past the fitted zoom: tell the screen once (it may switch to the overview).
+  const fitK = useMemo(
+    () => (size.w && size.h ? fitView(data, target, size.w, size.h - bottomInset).k : 0),
+    [data, target, size.w, size.h, bottomInset],
+  );
+  const firedFor = useRef<MapData | null>(null);
+  const kNow = bucketK(view.k);
+  useEffect(() => {
+    if (!onZoomOutFar || !fitK || moving) return;
+    if (kNow < fitK * 0.45 && firedFor.current !== data) {
+      firedFor.current = data;
+      onZoomOutFar();
+    }
+  }, [kNow, fitK, onZoomOutFar, data, moving]);
 
   // Glide so the focused bubble and its neighbours sit in the clear area above the peek card.
   const centredFor = useRef<string | null>(null);
@@ -170,22 +230,18 @@ export function MapCanvas({ data, positions, bottomInset = 0, focusId, onTap, re
   };
 
   // ---- drawing
-  const palette = useMemo(() => paletteOf(t), [t]);
   const allIdx = useMemo(() => data.nodes.map((_, i) => i), [data]);
 
-  const edges = useMemo(() => {
-    // Lines between main objects (or to the owner) a little stronger than the rest.
-    let strong = '';
-    let light = '';
-    for (const e of data.edges) {
-      const a = data.nodes[e.s];
-      const b = data.nodes[e.t];
-      const { d } = curve(positions.x[e.s], positions.y[e.s], positions.x[e.t], positions.y[e.t]);
-      if ((a.main || a.is_self) && (b.main || b.is_self)) strong += d;
-      else light += d;
-    }
-    return { strong, light };
-  }, [data, positions]);
+  const edges = useMemo(() => edgeStrokes(data, positions), [data, positions]);
+  const groups = useMemo(() => groupShapes(data, positions, palette), [data, positions, palette]);
+  const centre = useMemo(() => {
+    if (data.center < 0) return null;
+    const n = data.nodes[data.center];
+    return {
+      d: circlePath(positions.x[data.center], positions.y[data.center], n.r + 9),
+      color: n.is_self ? palette.accent : n.is_agent ? palette.agent : palette.kind(n.type),
+    };
+  }, [data, positions, palette]);
 
   const bubbles = useMemo(() => bubbleShapes(data, positions, allIdx, palette), [data, positions, allIdx, palette]);
 
@@ -231,9 +287,10 @@ export function MapCanvas({ data, positions, bottomInset = 0, focusId, onTap, re
     };
   }, [focus, data, positions, palette, t, kq]);
 
+  // Names wait until a move has settled (they would only jitter while things slide).
   const labels = useMemo(
-    () => (size.w ? placeLabels(data, positions, focus, kq, area) : null),
-    [data, positions, focus, kq, area, size.w],
+    () => (size.w && !moving ? placeLabels(data, positions, focus, kq, area) : null),
+    [data, positions, focus, kq, area, size.w, moving],
   );
 
   const transform = `translate(${view.x.toFixed(2)} ${view.y.toFixed(2)}) scale(${view.k.toFixed(4)})`;
@@ -252,18 +309,27 @@ export function MapCanvas({ data, positions, bottomInset = 0, focusId, onTap, re
           accessibilityLabel={
             focused
               ? `Map, showing ${fullName(focused)} and ${focus!.neighbours.length} joined pages. Tap empty space to see the whole map.`
-              : `Map of ${data.nodes.length} pages. Tap a bubble to see what it is joined to. Browse lists them all.`
+              : groups
+                ? `Overview of ${data.nodes.length} groups. Tap a group to see its pages.`
+                : `Map of ${data.nodes.length} pages. Tap a bubble to see what it is joined to.`
           }
         >
           {size.w > 0 ? (
             <Svg width={size.w} height={size.h}>
               <G transform={transform}>
+                {move?.ghosts && moving ? (
+                  <G opacity={1 - ease(move.t)}>
+                    <Bubbles shapes={move.ghosts} glyphs="" palette={palette} />
+                  </G>
+                ) : null}
                 <BaseLayer
                   edges={edges}
                   bubbles={bubbles}
                   glyphs={glyphs}
+                  groups={groups}
+                  centre={centre}
                   palette={palette}
-                  dimmed={!!focus}
+                  opacity={(focus ? 0.18 : 1) * (moving && move!.fadeIn ? ease(move!.t) : 1)}
                 />
                 {focusShapes ? <FocusLayer shapes={focusShapes} palette={palette} /> : null}
                 {labels ? <LabelLayer labels={labels} palette={palette} /> : null}
@@ -340,6 +406,7 @@ function bubbleShapes(data: MapData, p: Positions, idx: number[], pal: Palette):
   const badges = new Map<string, string>();
   for (const i of idx) {
     const n = data.nodes[i];
+    if (n.group) continue;
     const x = p.x[i];
     const y = p.y[i];
     const color = n.is_self ? pal.accent : n.is_agent ? pal.agent : pal.kind(n.type);
@@ -362,13 +429,149 @@ function glyphPath(data: MapData, p: Positions, idx: number[], kq: number, area:
   let d = '';
   for (const i of idx) {
     const n = data.nodes[i];
-    if (n.r * kq < GLYPH_MIN_R) continue;
+    if (n.group || n.r * kq < GLYPH_MIN_R) continue;
     const x = p.x[i];
     const y = p.y[i];
     if (area && (x < area.minX || x > area.maxX || y < area.minY || y > area.maxY)) continue;
     d += placeGlyph(glyphFor(n.type, n.is_agent), x, y, n.r * 1.18);
   }
   return d;
+}
+
+const ease = (u: number) => 1 - Math.pow(1 - u, 3);
+
+function lerpPositions(a: Positions, b: Positions, e: number): Positions {
+  const n = b.x.length;
+  const x = new Float32Array(n);
+  const y = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    x[i] = a.x[i] + (b.x[i] - a.x[i]) * e;
+    y[i] = a.y[i] + (b.y[i] - a.y[i]) * e;
+  }
+  return { x, y };
+}
+
+/** Where a move starts: kept pages where they were, new ones at a kept neighbour. */
+function startMove(
+  oldData: MapData,
+  oldPos: Positions,
+  data: MapData,
+  to: Positions,
+  pal: Palette,
+  reduceMotion: boolean,
+): Move {
+  const oldIndex = new Map<string, number>();
+  oldData.nodes.forEach((n, i) => oldIndex.set(n.id, i));
+  const n = data.nodes.length;
+  const from = { x: new Float32Array(n), y: new Float32Array(n) };
+  const known = new Uint8Array(n);
+  let kept = 0;
+  data.nodes.forEach((node, i) => {
+    const o = oldIndex.get(node.id);
+    if (o !== undefined && !reduceMotion) {
+      from.x[i] = oldPos.x[o];
+      from.y[i] = oldPos.y[o];
+      known[i] = 1;
+    } else {
+      from.x[i] = to.x[i];
+      from.y[i] = to.y[i];
+    }
+    if (o !== undefined) kept++;
+  });
+  if (!reduceMotion) {
+    for (const e of data.edges) {
+      for (const [a, b] of [
+        [e.s, e.t],
+        [e.t, e.s],
+      ]) {
+        if (!known[a] && known[b] === 1) {
+          from.x[a] = from.x[b];
+          from.y[a] = from.y[b];
+          known[a] = 2;
+        }
+      }
+    }
+  }
+  const keep = new Set(data.nodes.map((x) => x.id));
+  const gone = oldData.nodes.map((_, i) => i).filter((i) => !keep.has(oldData.nodes[i].id));
+  return {
+    to,
+    from,
+    ghosts: gone.length ? bubbleShapes(oldData, oldPos, gone, pal) : null,
+    fadeIn: kept === 0,
+    t: 0,
+  };
+}
+
+type Stroke = { d: string; width: number; opacity: number };
+
+/**
+ * Lines: between main objects (or to the owner) a little stronger than the rest; in the overview,
+ * thicker with how many lines run between two groups.
+ */
+function edgeStrokes(data: MapData, p: Positions): Stroke[] {
+  const byWidth = new Map<string, Stroke>();
+  for (const e of data.edges) {
+    const a = data.nodes[e.s];
+    const b = data.nodes[e.t];
+    const { d } = curve(p.x[e.s], p.y[e.s], p.x[e.t], p.y[e.t]);
+    let width = 1;
+    let opacity = 0.3;
+    if (a.group || b.group) {
+      width = Math.min(7, Math.round((1 + Math.log2(Math.max(1, e.weight)) * 1.5) * 2) / 2);
+      opacity = 0.35;
+    } else if ((a.main || a.is_self) && (b.main || b.is_self)) {
+      width = 1.4;
+      opacity = 0.42;
+    }
+    const key = `${width}:${opacity}`;
+    const s = byWidth.get(key) ?? { d: '', width, opacity };
+    s.d += d;
+    byWidth.set(key, s);
+  }
+  return [...byWidth.values()];
+}
+
+type GroupShape = {
+  key: string;
+  x: number;
+  y: number;
+  r: number;
+  count: string;
+  /** Kind segments round the edge: what the group holds. */
+  arcs: { d: string; color: string }[];
+};
+
+/** Overview bubbles: a ring split by kind, the page count inside. */
+function groupShapes(data: MapData, p: Positions, pal: Palette): GroupShape[] | null {
+  const out: GroupShape[] = [];
+  data.nodes.forEach((n, i) => {
+    if (!n.group) return;
+    const x = p.x[i];
+    const y = p.y[i];
+    const ring = n.r - n.r * 0.07;
+    const entries = Object.entries(n.group.kinds)
+      .filter(([, v]) => v > 0)
+      .sort((a, b) => b[1] - a[1]);
+    const total = entries.reduce((s, [, v]) => s + v, 0) || 1;
+    const gap = entries.length > 1 ? 0.05 : 0;
+    let a0 = -Math.PI / 2;
+    const arcs = entries.map(([kind, v]) => {
+      const span = (v / total) * Math.PI * 2;
+      const s0 = a0 + gap / 2;
+      const s1 = a0 + Math.max(span - gap / 2, gap / 2 + 0.001);
+      a0 += span;
+      const color = pal.kind(kind);
+      if (entries.length === 1) return { d: circlePath(x, y, ring), color };
+      const large = s1 - s0 > Math.PI ? 1 : 0;
+      return {
+        d: `M${(x + Math.cos(s0) * ring).toFixed(2)} ${(y + Math.sin(s0) * ring).toFixed(2)}A${ring.toFixed(2)} ${ring.toFixed(2)} 0 ${large} 1 ${(x + Math.cos(s1) * ring).toFixed(2)} ${(y + Math.sin(s1) * ring).toFixed(2)}`,
+        color,
+      };
+    });
+    out.push({ key: n.id, x, y, r: n.r, count: String(n.group.count), arcs });
+  });
+  return out.length ? out : null;
 }
 
 // ---------------------------------------------------------------- labels
@@ -386,6 +589,8 @@ type Label = {
   tone: 'text' | 'muted' | 'accent';
   /** Relation words sit on lines and are a little quieter. */
   relation?: boolean;
+  /** "+N": small things joined to a page that this view leaves out. */
+  badge?: boolean;
 };
 
 type Box = { x0: number; y0: number; x1: number; y1: number };
@@ -413,7 +618,7 @@ function placeLabels(data: MapData, p: Positions, focus: Focus | null, kq: numbe
     data.nodes.forEach((n, i) => {
       if (!inArea(i)) return;
       obstacles.push(i);
-      const key = n.is_self || n.is_agent;
+      const key = n.is_self || n.is_agent || !!n.group;
       if (key ? kq < KEY_LABEL_K : n.main ? kq < MAIN_LABEL_K : kq < ALL_LABEL_K) return;
       candidates.push({ i, prio: (n.is_self ? 1e5 : n.is_agent ? 5e4 : n.main ? 1000 : 0) + n.degree });
     });
@@ -438,7 +643,15 @@ function placeLabels(data: MapData, p: Positions, focus: Focus | null, kq: numbe
   };
 
   const out: Label[] = [];
-  const add = (key: string, box: Box, text: string, font: number, weight: Label['weight'], tone: Label['tone'], relation?: boolean) => {
+  const add = (
+    key: string,
+    box: Box,
+    text: string,
+    font: number,
+    weight: Label['weight'],
+    tone: Label['tone'],
+    kind?: 'relation' | 'badge',
+  ) => {
     placed.push(box);
     out.push({
       key,
@@ -450,9 +663,25 @@ function placeLabels(data: MapData, p: Positions, focus: Focus | null, kq: numbe
       font: font / kq,
       weight,
       tone,
-      relation,
+      relation: kind === 'relation',
+      badge: kind === 'badge',
     });
   };
+
+  // "+N" first: it belongs to its bubble, names make room for it.
+  const badgeFor = focus ? [focus.index, ...focus.neighbours] : obstacles;
+  for (const i of badgeFor) {
+    const n = data.nodes[i];
+    if (!n.hidden || (n.r * kq < 7 && !focus)) continue;
+    const text = `+${n.hidden > 99 ? '99' : n.hidden}`;
+    const font = 9.5;
+    const w = textWidth(text, font, true) + 8;
+    const h = 15;
+    const r = n.r * kq;
+    const x = p.x[i] * kq + r * 0.72;
+    const y = p.y[i] * kq - r * 0.72;
+    add(`hid:${n.id}`, { x0: x - w / 2, y0: y - h / 2, x1: x + w / 2, y1: y + h / 2 }, text, font, '600', 'muted', 'badge');
+  }
 
   for (const { i } of candidates) {
     const n = data.nodes[i];
@@ -471,6 +700,11 @@ function placeLabels(data: MapData, p: Positions, focus: Focus | null, kq: numbe
     const right = { x0: x + r + 4, y0: y - h / 2, x1: x + r + 4 + w, y1: y + h / 2 };
     const left = { x0: x - r - 4 - w, y0: y - h / 2, x1: x - r - 4, y1: y + h / 2 };
     const tone: Label['tone'] = n.is_self ? 'accent' : strong || !!focus ? 'text' : 'muted';
+    if (n.group) {
+      // Overview: the group's name always shows, below its bubble.
+      add(n.id, below, text, 13, '600', 'text');
+      continue;
+    }
     // Below first (calmest), then above, then the sides; the focused name always shows.
     const spot = [below, above, right, left].find((b) => free(b, i)) ?? (isFocus ? below : null);
     if (spot) add(n.id, spot, text, font, weight, tone);
@@ -488,7 +722,7 @@ function placeLabels(data: MapData, p: Positions, focus: Focus | null, kq: numbe
       const x = mid.x * kq;
       const y = mid.y * kq;
       const box = { x0: x - w / 2, y0: y - h / 2, x1: x + w / 2, y1: y + h / 2 };
-      if (free(box, -1)) add(`rel:${e.id}`, box, e.relation, font, '400', 'muted', true);
+      if (free(box, -1)) add(`rel:${e.id}`, box, e.relation, font, '400', 'muted', 'relation');
     }
   }
   return out;
@@ -651,24 +885,73 @@ const BaseLayer = memo(function BaseLayer({
   edges,
   bubbles,
   glyphs,
+  groups,
+  centre,
   palette,
-  dimmed,
+  opacity,
 }: {
-  edges: { strong: string; light: string };
+  edges: Stroke[];
   bubbles: BubbleShapes;
   glyphs: string;
+  groups: GroupShape[] | null;
+  centre: { d: string; color: string } | null;
   palette: Palette;
-  dimmed: boolean;
+  opacity: number;
 }) {
   return (
-    <G opacity={dimmed ? 0.18 : 1}>
-      {edges.light ? (
-        <Path d={edges.light} stroke={palette.edge} strokeOpacity={0.3} strokeWidth={1} vectorEffect="non-scaling-stroke" fill="none" />
-      ) : null}
-      {edges.strong ? (
-        <Path d={edges.strong} stroke={palette.edge} strokeOpacity={0.42} strokeWidth={1.4} vectorEffect="non-scaling-stroke" fill="none" />
-      ) : null}
+    <G opacity={opacity}>
+      {edges.map((s) => (
+        <Path
+          key={`${s.width}:${s.opacity}`}
+          d={s.d}
+          stroke={palette.edge}
+          strokeOpacity={s.opacity}
+          strokeWidth={s.width}
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+          fill="none"
+        />
+      ))}
+      {/* The page this map is around: a soft halo so it is easy to find again. */}
+      {centre ? <Path d={centre.d} fill={centre.color} fillOpacity={0.14} /> : null}
       <Bubbles shapes={bubbles} glyphs={glyphs} palette={palette} />
+      {groups ? <GroupLayer groups={groups} palette={palette} /> : null}
+    </G>
+  );
+});
+
+const GroupLayer = memo(function GroupLayer({ groups, palette }: { groups: GroupShape[]; palette: Palette }) {
+  return (
+    <G>
+      {groups.map((g) => (
+        <G key={g.key}>
+          <Path d={circlePath(g.x, g.y, g.r)} fill={palette.surface} stroke={palette.bg} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+          {g.arcs.map((a, i) => (
+            <Path key={i} d={a.d} stroke={a.color} strokeWidth={g.r * 0.14} strokeLinecap="butt" fill="none" />
+          ))}
+          <SvgText
+            x={g.x}
+            y={g.y + g.r * 0.17}
+            fontSize={g.r * 0.5}
+            fontFamily={LABEL_FONT}
+            fontWeight="700"
+            fill={palette.text}
+            textAnchor="middle"
+          >
+            {g.count}
+          </SvgText>
+          <SvgText
+            x={g.x}
+            y={g.y + g.r * 0.45}
+            fontSize={g.r * 0.19}
+            fontFamily={LABEL_FONT}
+            fill={palette.muted}
+            textAnchor="middle"
+          >
+            pages
+          </SvgText>
+        </G>
+      ))}
     </G>
   );
 });

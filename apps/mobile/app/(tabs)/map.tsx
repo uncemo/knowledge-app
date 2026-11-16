@@ -1,180 +1,306 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
-import { GRAPH_LIMIT, useGraph } from '@/src/api';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { AccessibilityInfo, ActivityIndicator, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import {
-  EmptyState,
-  ErrorState,
-  FilterChip,
-  FilterChips,
-  Header,
-  IconButton,
-  Screen,
-  TagChip,
-  Text,
-} from '@/src/components/ui';
+  isApiError,
+  useGraphAround,
+  useGraphGroup,
+  useGraphGroups,
+  useThings,
+  type GraphOut,
+  type GroupsOut,
+} from '@/src/api';
+import { EmptyState, ErrorState, Header, IconButton, ObjectRow, Screen, SearchField, Segmented, Text } from '@/src/components/ui';
 import { adjacency, focusOf, fullName, peekCounts } from '@/src/features/more/graph/focus';
 import { MapCanvas } from '@/src/features/more/graph/MapCanvas';
 import { NodeCard } from '@/src/features/more/graph/NodeCard';
 import { PeekCard } from '@/src/features/more/graph/PeekCard';
-import { TagSheet } from '@/src/features/more/graph/TagSheet';
-import { cachedLayout, computeLayout, MAP_CAP, prepareMap, type Positions } from '@/src/features/more/graph/layout';
-import { formatCount, haptics, openThing, useReduceMotion } from '@/src/lib';
+import {
+  cachedLayout,
+  computeLayout,
+  prepareGroups,
+  prepareMap,
+  type MapData,
+  type Positions,
+} from '@/src/features/more/graph/layout';
+import { displayName, formatCount, haptics, isDay, openThing, useDebouncedValue, useReduceMotion } from '@/src/lib';
+import { kvDelete, kvGet, kvSet } from '@/src/storage';
 import { useTheme } from '@/src/theme';
 
-/** DESIGN.md 4.9: type chips, in this order. */
-const TYPE_OPTIONS = [
-  { value: 'person', label: 'People' },
-  { value: 'company', label: 'Companies' },
-  { value: 'idea', label: 'Ideas' },
-  { value: 'event', label: 'Events' },
-  { value: 'talk', label: 'Talks' },
-  { value: 'place', label: 'Places' },
-  { value: 'photo', label: 'Photos' },
-  { value: 'pdf', label: 'PDFs' },
-  { value: 'opinion', label: 'Opinions' },
-];
+type Mode = 'around' | 'overview' | 'group';
 
-const FOOTER_SPACE = 56;
+/** The last page the map was centred on, per device. */
+const CENTRE_KEY = 'map.centre';
 /** Room kept for the peek card before it has measured itself. */
-const PEEK_GUESS = 170;
+const PEEK_GUESS = 150;
+const FOOTER_SPACE = 56;
 
-/** Map (DESIGN.md 4.9): the whole map, filtered by type (any) and tags (all). */
+/**
+ * Map (DESIGN.md 4.9). Big maps are never drawn whole:
+ * - Around: the neighbourhood of one page (Me by default, or the last centre), re-centred by
+ *   "Centre here", by search, or back to the previous centre.
+ * - Overview: groups of closely joined pages; tap one to see its pages. Pinching far out of a
+ *   map switches here.
+ * Small things (talks, photos...) further out are collapsed into "+N" on their page.
+ */
 export default function MapScreen() {
   const t = useTheme();
-  const [types, setTypes] = useState<string[]>([]);
-  const [tags, setTags] = useState<string[]>([]);
-  const [sheetOpen, setSheetOpen] = useState(false);
+  const reduceMotion = useReduceMotion();
+  const [mode, setMode] = useState<Mode>('around');
+  const [centre, setCentre] = useState<string | null>(null);
+  /** The name of a centre picked but not drawn yet, so the bar can say where we are going. */
+  const [centreName, setCentreName] = useState<string | null>(null);
+  const [trail, setTrail] = useState<string[]>([]);
+  const [groupId, setGroupId] = useState<string | null>(null);
   /** The full card (NodeCard) is open for this id. */
   const [picked, setPicked] = useState<string | null>(null);
   /** The focused bubble: highlighted on the map, with the peek card. */
   const [focusId, setFocusId] = useState<string | null>(null);
   const [peekH, setPeekH] = useState(0);
-  const reduceMotion = useReduceMotion();
-  const filtered = types.length > 0 || tags.length > 0;
+  const [text, setText] = useState('');
+  const q = useDebouncedValue(text.trim(), 250);
 
-  const graph = useGraph({ types, tags, limit: GRAPH_LIMIT });
-  const data = useMemo(() => (graph.data ? prepareMap(graph.data, GRAPH_LIMIT) : null), [graph.data]);
-  const filterKey = `${[...types].sort().join(',')}|${[...tags].sort().join(',')}`;
-  const layoutKey = data ? `${filterKey}#${data.signature}` : null;
+  // The remembered centre loads once; until then nothing is fetched around a guess.
+  const [stored, setStored] = useState<{ id: string | null } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void kvGet<string>(CENTRE_KEY).then((id) => alive && setStored({ id: typeof id === 'string' ? id : null }));
+    return () => {
+      alive = false;
+    };
+  }, []);
 
-  // Layout off the render path, in chunks; cached per filter combination for the session.
-  const [laid, setLaid] = useState<{ key: string; positions: Positions } | null>(null);
+  const groupsQ = useGraphGroups();
+  const selfId = groupsQ.data?.self_id ?? null;
+  // A centre that turned out to be merged or deleted (404) is skipped in favour of Me.
+  const [dead, setDead] = useState<string | null>(null);
+  const wanted = centre ?? stored?.id ?? null;
+  const centreId = wanted && wanted !== dead ? wanted : stored && groupsQ.data ? selfId : null;
+  const aroundQ = useGraphAround(mode === 'around' ? centreId : null);
+  const groupQ = useGraphGroup(mode === 'group' ? groupId : null);
+
+  const aroundGone = isApiError(aroundQ.error) && aroundQ.error.status === 404;
+  if (aroundGone && centreId && centreId !== dead && centreId !== selfId) setDead(centreId);
+  useEffect(() => {
+    if (dead) void kvDelete(CENTRE_KEY);
+  }, [dead]);
+
+  const active = mode === 'overview' ? groupsQ : mode === 'group' ? groupQ : aroundQ;
+  const space = mode === 'group' ? `group:${groupId}` : mode;
+  const data = useMemo(() => toMap(mode, active.data), [mode, active.data]);
+  const layoutKey = data ? `${space}#${data.signature}` : null;
+
+  // Layout off the render path, in chunks. What is on screen stays until the next map is ready,
+  // so the canvas can move from one map to the next.
+  const [laid, setLaid] = useState<{ key: string; data: MapData; positions: Positions } | null>(null);
   const [layoutFailed, setLayoutFailed] = useState<string | null>(null);
   useEffect(() => {
     if (!data || !layoutKey || data.nodes.length === 0) return;
     if (laid?.key === layoutKey) return;
-    const job = computeLayout(filterKey, data);
+    const job = computeLayout(space, data);
     job.promise.then(
-      (positions) => setLaid({ key: layoutKey, positions }),
+      (positions) => setLaid({ key: layoutKey, data, positions }),
       () => setLayoutFailed(layoutKey),
     );
     return job.cancel;
-  }, [data, layoutKey, filterKey, laid?.key]);
-  // Focus follows the data: a filter that hides the focused bubble clears it.
-  const adj = useMemo(() => (data ? adjacency(data) : null), [data]);
-  const focus = data && adj ? focusOf(data, adj, focusId) : null;
-  const focusNode = data && focus ? data.nodes[focus.index] : null;
+  }, [data, layoutKey, space, laid?.key]);
+  const instant = data && layoutKey && laid?.key !== layoutKey ? cachedLayout(space, data) : null;
+  const shown = useMemo(
+    () => (instant && data && layoutKey ? { key: layoutKey, data, positions: instant } : laid),
+    [instant, data, layoutKey, laid],
+  );
+  const settled = !!shown && shown.key === layoutKey;
+
+  // Focus lives in what is drawn; a map that no longer has the focused page clears it.
+  const adj = useMemo(() => (shown ? adjacency(shown.data) : null), [shown]);
+  const focus = shown && adj && mode !== 'overview' ? focusOf(shown.data, adj, focusId) : null;
+  const focusNode = shown && focus ? shown.data.nodes[focus.index] : null;
+
+  const centreOn = useCallback(
+    (id: string, name?: string) => {
+      haptics.selection();
+      setCentreName(name ?? null);
+      if (mode === 'around' && centreId && centreId !== id) setTrail((x) => [...x.slice(-19), centreId]);
+      setCentre(id);
+      setMode('around');
+      setFocusId(id);
+      void kvSet(CENTRE_KEY, id);
+    },
+    [mode, centreId],
+  );
+
+  const back = () => {
+    const prev = trail[trail.length - 1];
+    if (!prev) return;
+    haptics.selection();
+    setTrail((x) => x.slice(0, -1));
+    setCentreName(null);
+    setCentre(prev);
+    setFocusId(prev);
+    void kvSet(CENTRE_KEY, prev);
+  };
+
+  const showMode = (next: 'around' | 'overview') => {
+    if (next === mode) return;
+    haptics.selection();
+    setFocusId(null);
+    setMode(next);
+  };
 
   const onTapMap = (id: string | null) => {
+    if (mode === 'overview') {
+      // Only once the overview itself is drawn (not the map it is replacing).
+      if (!id || !settled) return;
+      haptics.selection();
+      setGroupId(id);
+      setFocusId(null);
+      setMode('group');
+      return;
+    }
     if (id && id === focusId) {
-      // A second tap on the focused bubble opens everything about it.
-      setPicked(id);
+      // A second tap on the focused bubble: centre there, or (already the centre) everything about it.
+      if (mode === 'around' && id === centreId) setPicked(id);
+      else centreOn(id, shown ? nameOf(shown.data, id) : undefined);
       return;
     }
     if (id !== focusId) haptics.selection();
     setFocusId(id);
-    if (id && Platform.OS === 'ios' && data) {
-      const n = data.nodes.find((x) => x.id === id);
+    if (id && Platform.OS === 'ios' && shown) {
+      const n = shown.data.nodes.find((x) => x.id === id);
       if (n) AccessibilityInfo.announceForAccessibility(`${fullName(n)} focused`);
     }
   };
 
-  const instant = data && layoutKey && laid?.key !== layoutKey ? cachedLayout(filterKey, data) : null;
-  const positions = laid?.key === layoutKey ? laid.positions : instant;
-
-  const clear = () => {
+  const onZoomOutFar = useCallback(() => {
+    if (mode === 'overview' || !groupsQ.data?.groups.length) return;
     haptics.selection();
-    setTypes([]);
-    setTags([]);
-  };
+    setFocusId(null);
+    setMode('overview');
+  }, [mode, groupsQ.data]);
 
-  const filterBar = (
-    <FilterChips
-      options={TYPE_OPTIONS}
-      value={types}
-      multi
-      onChange={(v) => setTypes(v as string[])}
-      trailing={
-        <>
-          {tags.map((tag) => (
-            <TagChip key={tag} name={tag} selected onRemove={() => setTags((x) => x.filter((y) => y !== tag))} />
-          ))}
-          <FilterChip label="+ Tag" onPress={() => setSheetOpen(true)} />
-          {filtered ? <FilterChip label="Clear" onPress={clear} /> : null}
-        </>
-      }
-    />
-  );
+  // ---- search: any page becomes the new centre
+  const search = useThings({ q, limit: 8 }, { enabled: q.length > 0 });
+  const results = (search.data ?? []).filter((x) => !isDay(x.type));
+  const searching = text.trim().length > 0;
 
+  // ---- what the bar under the switch says
+  const group = groupsQ.data?.groups.find((g) => g.id === groupId) ?? null;
+  const centreNode =
+    mode === 'around' && shown && settled ? shown.data.nodes.find((n) => n.id === centreId) ?? null : null;
+  let context: ReactNode = null;
+  if (mode === 'group') {
+    context = (
+      <ContextBar
+        backLabel="Back to the overview"
+        onBack={() => showMode('overview')}
+        title={group?.label ?? 'Group'}
+        detail={group ? `${formatCount(group.size)} pages` : undefined}
+      />
+    );
+  } else if (mode === 'around') {
+    context = (
+      <ContextBar
+        backLabel="Back to the previous centre"
+        onBack={trail.length ? back : undefined}
+        title={
+          centreNode
+            ? `Around ${centreNode.is_self ? 'you' : fullName(centreNode)}`
+            : centreName
+              ? `Around ${centreName}`
+              : 'Around'
+        }
+        detail={
+          centreNode && shown?.data.cut
+            ? `closest ${formatCount(shown.data.nodes.length)} of ${formatCount(shown.data.total)}`
+            : undefined
+        }
+      />
+    );
+  }
+
+  // ---- body
   let body: ReactNode;
-  if (graph.isPending) {
-    body = <Centered text="Loading the map..." />;
-  } else if (graph.isError && !graph.data) {
-    body = <ErrorState error={graph.error} onRetry={() => void graph.refetch()} />;
-  } else if (!data || data.nodes.length === 0) {
-    body = filtered ? (
+  const loadingFirst = !shown && (stored === null || active.isPending || (mode === 'around' && !centreId && groupsQ.isPending));
+  if (active.isError && !active.data && !aroundGone) {
+    body = <ErrorState error={active.error} onRetry={() => void active.refetch()} />;
+  } else if (mode === 'around' && stored && groupsQ.data && !centreId) {
+    // No page of my own and nothing remembered: the overview is the way in.
+    body = groupsQ.data.groups.length ? (
       <EmptyState
-        icon="funnel-outline"
-        title="Nothing matches these filters."
-        action={{ label: 'Clear filters', onPress: clear }}
+        icon="git-network-outline"
+        title="Pick a place to start"
+        body="Search for a page above, or look at the overview."
+        action={{ label: 'Show the overview', onPress: () => showMode('overview') }}
       />
     ) : (
       <EmptyState icon="git-network-outline" title="Your map is empty" body="Pages and lines appear here as you add notes." />
     );
-  } else if (layoutFailed === layoutKey) {
+  } else if (mode === 'overview' && groupsQ.data && groupsQ.data.groups.length === 0) {
+    body = (
+      <EmptyState
+        icon="apps-outline"
+        title="No groups yet"
+        body="Groups appear as your map grows."
+        action={selfId ? { label: 'Show the map around you', onPress: () => showMode('around') } : undefined}
+      />
+    );
+  } else if (data && data.nodes.length === 0 && !active.isFetching) {
+    body = <EmptyState icon="git-network-outline" title="Nothing to show here yet" />;
+  } else if (layoutFailed && layoutFailed === layoutKey) {
     // Arranging the dots happens on the phone: nothing on the server failed.
     body = (
       <EmptyState
         icon="alert-circle-outline"
         title="Couldn't arrange the map."
-        body="Try again, or add a filter to show fewer pages."
+        body="Try again, or open a smaller part of it."
         action={{ label: 'Try again', onPress: () => setLayoutFailed(null) }}
       />
     );
-  } else if (!positions) {
-    body = <Centered text="Arranging..." />;
+  } else if (!shown) {
+    body = <Centered text={loadingFirst && !data ? 'Loading the map...' : 'Arranging...'} />;
   } else {
+    const cut = mode !== 'overview' && settled && shown.data.cut;
+    const footer =
+      mode === 'overview'
+        ? settled
+          ? 'Tap a group to see its pages.'
+          : null
+        : cut
+          ? mode === 'around'
+            ? `Showing the closest ${formatCount(shown.data.nodes.length)} of ${formatCount(shown.data.total)}.`
+            : `Showing ${formatCount(shown.data.nodes.length)} of ${formatCount(shown.data.total)} in this group.`
+          : null;
     body = (
       <>
         <MapCanvas
-          data={data}
-          positions={positions}
-          bottomInset={focusNode ? (peekH || PEEK_GUESS) + 20 : data.capped ? FOOTER_SPACE : 0}
+          data={shown.data}
+          positions={shown.positions}
+          bottomInset={focusNode ? (peekH || PEEK_GUESS) + 20 : footer ? FOOTER_SPACE : 0}
           focusId={focusNode ? focusNode.id : null}
           onTap={onTapMap}
           reduceMotion={reduceMotion}
+          onZoomOutFar={mode === 'overview' ? undefined : onZoomOutFar}
         />
         {focusNode && focus ? (
           <View style={styles.peek} pointerEvents="box-none">
             <PeekCard
               node={focusNode}
-              counts={peekCounts(data, focus)}
+              counts={peekCounts(shown.data, focus) + (focusNode.hidden ? ` · ${focusNode.hidden} more not shown` : '')}
               reduceMotion={reduceMotion}
               onLayout={(e) => setPeekH(Math.round(e.nativeEvent.layout.height))}
               onSeeAll={() => setPicked(focusNode.id)}
               onOpen={() => openThing({ id: focusNode.id, type: focusNode.type })}
+              onCentre={mode === 'around' && focusNode.id === centreId ? undefined : () => centreOn(focusNode.id, fullName(focusNode))}
               onClose={() => setFocusId(null)}
             />
           </View>
-        ) : data.capped ? (
+        ) : footer ? (
           <View style={styles.footer} pointerEvents="none">
             <View
               style={[styles.pill, { backgroundColor: t.colors.surface, borderColor: t.colors.border, borderRadius: t.radii.pill }]}
               accessibilityLiveRegion="polite"
             >
               <Text variant="footnote" tone="muted" style={styles.center}>
-                Showing {formatCount(MAP_CAP)} of {data.serverCut ? `more than ${formatCount(GRAPH_LIMIT)}` : formatCount(data.total)}.
-                Add a filter to see the rest.
+                {footer}
               </Text>
             </View>
           </View>
@@ -183,21 +309,33 @@ export default function MapScreen() {
     );
   }
 
+  const busy = !!shown && (active.isFetching || !settled);
+
   return (
     <Screen>
-      <Header
-        title="Map"
-        style={{ paddingBottom: t.spacing.xs }}
-        right={
-          <IconButton
-            icon="funnel-outline"
-            badge={filtered}
-            accessibilityLabel={filtered ? 'Filter by tag, filters are on' : 'Filter by tag'}
-            onPress={() => setSheetOpen(true)}
-          />
-        }
-      />
-      {filterBar}
+      <Header title="Map" style={{ paddingBottom: t.spacing.xs }} />
+      <View style={{ gap: t.spacing.sm }}>
+        <SearchField
+          value={text}
+          onChangeText={setText}
+          placeholder="Find a page to centre on"
+          onSubmitEditing={() => {
+            if (results[0]) {
+              centreOn(results[0].id, displayName(results[0]));
+              setText('');
+            }
+          }}
+        />
+        <Segmented
+          options={[
+            { value: 'around', label: 'Around' },
+            { value: 'overview', label: 'Overview' },
+          ]}
+          value={mode === 'around' ? 'around' : 'overview'}
+          onChange={showMode}
+        />
+        {context}
+      </View>
       <View
         style={[
           styles.canvas,
@@ -205,23 +343,72 @@ export default function MapScreen() {
         ]}
       >
         {body}
-        {graph.isFetching && !graph.isPending && positions ? (
+        {busy ? (
           <View style={styles.refreshing} pointerEvents="none">
             <ActivityIndicator size="small" color={t.colors.textFaint} accessibilityLabel="Updating the map" />
           </View>
         ) : null}
+        {searching ? (
+          <View
+            style={[
+              styles.results,
+              { backgroundColor: t.colors.surface, borderColor: t.colors.border, borderRadius: t.radii.lg, paddingHorizontal: t.spacing.md },
+            ]}
+          >
+            {search.isPending || q !== text.trim() ? (
+              <Text variant="subhead" tone="muted" style={styles.resultNote}>
+                Searching...
+              </Text>
+            ) : results.length === 0 ? (
+              <Text variant="subhead" tone="muted" style={styles.resultNote}>
+                No pages match “{text.trim()}”.
+              </Text>
+            ) : (
+              results.map((r, i) => (
+                <ObjectRow
+                  key={r.id}
+                  thing={r}
+                  separator={i < results.length - 1}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setText('');
+                    centreOn(r.id, displayName(r));
+                  }}
+                />
+              ))
+            )}
+          </View>
+        ) : null}
       </View>
       <NodeCard id={picked} onClose={() => setPicked(null)} />
-      <TagSheet
-        visible={sheetOpen}
-        selected={tags}
-        onClose={() => setSheetOpen(false)}
-        onDone={(next) => {
-          setSheetOpen(false);
-          setTags(next);
-        }}
-      />
     </Screen>
+  );
+}
+
+function nameOf(data: MapData, id: string): string | undefined {
+  const n = data.nodes.find((x) => x.id === id);
+  return n ? fullName(n) : undefined;
+}
+
+/** Turn whatever the current view fetched into something to draw. */
+function toMap(mode: Mode, out: GraphOut | GroupsOut | undefined): MapData | null {
+  if (!out) return null;
+  if (mode === 'overview') return 'groups' in out ? prepareGroups(out) : null;
+  return 'nodes' in out ? prepareMap(out) : null;
+}
+
+function ContextBar({ title, detail, onBack, backLabel }: { title: string; detail?: string; onBack?: () => void; backLabel: string }) {
+  const t = useTheme();
+  return (
+    <View style={[styles.contextBar, { gap: t.spacing.xs }]}>
+      {onBack ? (
+        <IconButton icon="chevron-back" accessibilityLabel={backLabel} onPress={onBack} style={styles.backBtn} />
+      ) : null}
+      <Text variant="subhead" numberOfLines={1} style={styles.grow} accessibilityRole="header">
+        {title}
+        {detail ? <Text variant="subhead" tone="muted">{`  ·  ${detail}`}</Text> : null}
+      </Text>
+    </View>
   );
 }
 
@@ -245,4 +432,17 @@ const styles = StyleSheet.create({
   center: { textAlign: 'center' },
   refreshing: { position: 'absolute', top: 10, right: 16 },
   peek: { position: 'absolute', left: 12, right: 12, bottom: 12, alignItems: 'center' },
+  results: {
+    position: 'absolute',
+    top: 8,
+    left: 12,
+    right: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 560,
+    alignSelf: 'center',
+  },
+  resultNote: { paddingVertical: 14 },
+  contextBar: { flexDirection: 'row', alignItems: 'center', minHeight: 32 },
+  backBtn: { marginLeft: -12, marginVertical: -6 },
+  grow: { flex: 1 },
 });
