@@ -16,6 +16,10 @@ class ProposedIdea(BaseModel):
     body: str = Field(description="Two or three sentences: what it is and why these things lead to it.")
     things: list[str] = Field(description="Handles of the things it combines, e.g. T3, T17.")
     tags: list[str]
+    score: int = Field(
+        description="How glad the user would be to be told this, 1 to 10. Be harsh: 8 means "
+        "clearly worth their time, 10 means they would act on it this week."
+    )
 
 
 class ProposedConnection(BaseModel):
@@ -24,6 +28,10 @@ class ProposedConnection(BaseModel):
     relation: str = Field(description="Short lowercase phrase read from source to target.")
     reason: str = Field(description="One or two sentences the user can check.")
     tags: list[str]
+    score: int = Field(
+        description="How glad the user would be to be told this, 1 to 10. Be harsh: 8 means "
+        "clearly worth their time, 10 means they would act on it this week."
+    )
 
 
 class Proposals(BaseModel):
@@ -110,8 +118,13 @@ this idea").
 
 These go into a feed the user reads and accepts or dismisses. If most of it is obvious or \
 wrong they will stop reading, so quality is everything:
-- Propose only what you would be glad to be told. A handful of good ones beats many. \
-Proposing nothing is a fine answer when nothing is worth saying.
+- Propose only what you would be glad to be told. Three at most, counting ideas and \
+connections together; one excellent one beats three good ones. Proposing nothing is the \
+normal answer when nothing is worth saying.
+- Score each one honestly. Only those scoring 8 or more are shown; the rest are thrown \
+away, so do not inflate scores.
+- Specific and useful: an idea says what to do and why now; a connection says what the \
+user would gain from knowing it. Vague ("these could collaborate") is not worth saying.
 - Not obvious: if the map already says it, or anyone would see it at a glance, leave it.
 - Grounded: each must rest on specific things you can see. List their handles in the \
 fields that ask for handles, and nowhere else: in titles, bodies and reasons, call things \

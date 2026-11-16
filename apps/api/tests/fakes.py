@@ -147,13 +147,13 @@ class ScriptedSuggester:
         return self.tidy_script(ctx) if self.tidy_script else Tidy(same=[], tag_merges=[], retypes=[])
 
 
-def idea_proposal(title, things, body="Because.", tags=("ideas",)):
-    return ProposedIdea(title=title, body=body, things=list(things), tags=list(tags))
+def idea_proposal(title, things, body="Because.", tags=("ideas",), score=9):
+    return ProposedIdea(title=title, body=body, things=list(things), tags=list(tags), score=score)
 
 
-def connection(source, relation, target, reason="Same school.", tags=("people",)):
+def connection(source, relation, target, reason="Same school.", tags=("people",), score=9):
     return ProposedConnection(
-        source=source, target=target, relation=relation, reason=reason, tags=list(tags)
+        source=source, target=target, relation=relation, reason=reason, tags=list(tags), score=score
     )
 
 

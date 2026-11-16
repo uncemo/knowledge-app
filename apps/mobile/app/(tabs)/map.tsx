@@ -13,6 +13,7 @@ import {
   Text,
 } from '@/src/components/ui';
 import { MapCanvas } from '@/src/features/more/graph/MapCanvas';
+import { NodeCard } from '@/src/features/more/graph/NodeCard';
 import { TagSheet } from '@/src/features/more/graph/TagSheet';
 import { cachedLayout, computeLayout, MAP_CAP, prepareMap, type Positions } from '@/src/features/more/graph/layout';
 import { formatCount, haptics } from '@/src/lib';
@@ -39,6 +40,7 @@ export default function MapScreen() {
   const [types, setTypes] = useState<string[]>([]);
   const [tags, setTags] = useState<string[]>([]);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [picked, setPicked] = useState<string | null>(null);
   const filtered = types.length > 0 || tags.length > 0;
 
   const graph = useGraph({ types, tags, limit: GRAPH_LIMIT });
@@ -116,7 +118,7 @@ export default function MapScreen() {
   } else {
     body = (
       <>
-        <MapCanvas data={data} positions={positions} bottomInset={data.capped ? FOOTER_SPACE : 0} />
+        <MapCanvas data={data} positions={positions} bottomInset={data.capped ? FOOTER_SPACE : 0} onSelect={setPicked} />
         {data.capped ? (
           <View style={styles.footer} pointerEvents="none">
             <View
@@ -162,6 +164,7 @@ export default function MapScreen() {
           </View>
         ) : null}
       </View>
+      <NodeCard id={picked} onClose={() => setPicked(null)} />
       <TagSheet
         visible={sheetOpen}
         selected={tags}

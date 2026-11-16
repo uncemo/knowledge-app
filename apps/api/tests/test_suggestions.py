@@ -252,3 +252,38 @@ async def test_internal_handles_never_reach_the_text_i_read(client, add, suggest
 
     assert made["title"] == "Pilot the app with Zed"
     assert made["body"] == "Offer the rent app to Zed first."
+
+
+async def test_only_the_few_strongest_suggestions_are_kept(client, add, suggester):
+    await build(add)
+
+    def many(ctx):
+        zed, rent, quill, nimbus = (t(ctx, n) for n in ("Zed", "Rent splitting app", "Quill", "Nimbus"))
+        return Proposals(
+            ideas=[
+                idea_proposal("Weak idea", [zed, rent], score=6),
+                idea_proposal("Good idea", [zed, rent], score=8),
+                idea_proposal("Best idea", [rent, nimbus], score=10),
+            ],
+            connections=[
+                connection(zed, "might know", quill, score=9),
+                connection(quill, "could advise", rent, score=8),  # strong, but a fourth one
+            ],
+        )
+
+    suggester._script = many
+    made = (await client.post("/suggestions/run")).json()
+    assert [s["title"] for s in made] == ["Good idea", "Best idea", "Zed → might know → Quill"]
+
+
+async def test_no_new_suggestions_while_the_feed_is_full(client, add, suggester, db):
+    from app.services.suggestions import MAX_WAITING
+
+    await build(add)
+    for i in range(MAX_WAITING):
+        db.add(Suggestion(kind="idea", title=f"Waiting {i}", status="pending", dedupe_key=f"w{i}"))
+    await db.commit()
+    suggester._script = propose
+
+    assert (await client.post("/suggestions/run")).json() == []
+    assert suggester.calls == []  # the AI is not even asked until I get through the feed

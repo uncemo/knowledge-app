@@ -78,6 +78,12 @@ async def _source_entries(session: AsyncSession, thing_ids: list[uuid.UUID]) -> 
     return list(dict.fromkeys(r[0] for r in rows))
 
 
+# Fewer, better suggestions: only strong ones, a few at a time, and none while many wait.
+MIN_SCORE = 8
+MAX_PER_RUN = 3
+MAX_WAITING = 6
+
+
 async def run_suggestions(
     session: AsyncSession,
     services: Services,
@@ -92,6 +98,14 @@ async def run_suggestions(
         things = await _slice_of_map(session)
     if len(things) < 3:
         return []  # too little to combine
+    if focus is None:
+        waiting = await session.scalar(
+            select(func.count())
+            .select_from(Suggestion)
+            .where(Suggestion.status == "pending", Suggestion.kind.in_(["idea", "link"]))
+        )
+        if waiting >= MAX_WAITING:
+            return []  # the feed is full: let me get through what is there first
 
     view = await load_view(session, things)
     already = list(
@@ -115,6 +129,13 @@ async def run_suggestions(
         mode=mode,
     )
     proposals = await services.suggester.suggest(ctx)
+    # Only the strongest few: a feed full of weak proposals stops being read.
+    ranked = sorted(
+        [*proposals.ideas, *proposals.connections], key=lambda p: p.score, reverse=True
+    )
+    best = [p for p in ranked if p.score >= MIN_SCORE][:MAX_PER_RUN]
+    proposals.ideas = [p for p in proposals.ideas if any(p is b for b in best)]
+    proposals.connections = [p for p in proposals.connections if any(p is b for b in best)]
     names = {handle: thing.name for handle, thing in view.by_handle.items()}
 
     stored: list[uuid.UUID] = []

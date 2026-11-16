@@ -3,7 +3,7 @@ import { Platform, StyleSheet, View, type LayoutChangeEvent } from 'react-native
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Svg, { Circle, G, Path, Text as SvgText } from 'react-native-svg';
 import { IconButton } from '@/src/components/ui';
-import { displayName, openThing } from '@/src/lib';
+import { displayName } from '@/src/lib';
 import { useTheme } from '@/src/theme';
 import { boundsOf, type MapData, type Positions } from './layout';
 
@@ -44,14 +44,16 @@ export type MapCanvasProps = {
   positions: Positions;
   /** Space kept clear at the bottom (footer pill). */
   bottomInset?: number;
+  /** A bubble was tapped. */
+  onSelect: (id: string) => void;
 };
 
 /**
- * The map drawing: pan, pinch (and wheel on web), double-tap to fit, tap a dot to open its page.
+ * The map drawing: pan, pinch (and wheel on web), double-tap to fit, tap a dot to see it in a card.
  * The transform lives on one group; edges and dots are memoised paths that never re-render while
  * moving, and labels re-render only when the zoom step or the visible area changes.
  */
-export function MapCanvas({ data, positions, bottomInset = 0 }: MapCanvasProps) {
+export function MapCanvas({ data, positions, bottomInset = 0, onSelect }: MapCanvasProps) {
   const t = useTheme();
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [view, setView] = useState<View3>({ x: 0, y: 0, k: 1 });
@@ -88,9 +90,9 @@ export function MapCanvas({ data, positions, bottomInset = 0 }: MapCanvasProps) 
           best = i;
         }
       }
-      if (best >= 0) openThing({ id: data.nodes[best].id, type: data.nodes[best].type });
+      if (best >= 0) onSelect(data.nodes[best].id);
     },
-    [ctl, data, positions],
+    [ctl, data, positions, onSelect],
   );
 
   // Gestures run on the JS thread; the drawing is memoised so a move only changes one prop.
@@ -189,7 +191,7 @@ export function MapCanvas({ data, positions, bottomInset = 0 }: MapCanvasProps) 
           collapsable={false}
           accessible
           accessibilityRole="image"
-          accessibilityLabel={`Map of ${data.nodes.length} pages. Tap a dot to open its page. Browse lists them all.`}
+          accessibilityLabel={`Map of ${data.nodes.length} pages. Tap a dot to see everything about it. Browse lists them all.`}
         >
           {size.w > 0 ? (
             <Svg width={size.w} height={size.h}>
