@@ -68,7 +68,8 @@ async def test_claude_extractor_asks_for_structured_output():
 
     assert result is expected
     sent = client.beta.messages.kwargs
-    assert sent["model"] == "claude-opus-5-5"
+    assert sent["model"] == "claude-sonnet-5-5"  # a short note goes to the cheaper model
+    assert sent["system"][0]["cache_control"] == {"type": "ephemeral"}  # instructions are cached
     assert sent["fallbacks"] == "default"  # a declined request is re-run, not lost
     assert sent["output_format"] is Extraction
     assert "Selin and Mehmet broke up" in sent["messages"][0]["content"]
@@ -79,3 +80,11 @@ async def test_claude_extractor_raises_when_the_model_does_not_finish(stop_reaso
     client = stub_client(stop_reason=stop_reason)
     with pytest.raises(ModelError):
         await ClaudeExtractor(client, "claude-opus-5-5").extract(context())
+
+
+async def test_a_long_note_goes_to_the_strong_model():
+    client = stub_client(parsed=extraction())
+    ctx = context()
+    ctx.entry_text = "We talked for hours. " * 40
+    await ClaudeExtractor(client, "claude-opus-5-5").extract(ctx)
+    assert client.beta.messages.kwargs["model"] == "claude-opus-5-5"

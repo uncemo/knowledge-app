@@ -116,5 +116,6 @@ class ClaudeAsker:
             max_tokens=4000,
             system=SYSTEM_PROMPT.format(web=WEB_ON if web else WEB_OFF),
             tools=tools,
+            role="ask",
         )
         return Answer(text, sources)

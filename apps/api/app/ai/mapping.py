@@ -12,6 +12,7 @@ from anthropic import AsyncAnthropic
 from pydantic import BaseModel, Field
 
 from app.ai.claude import ask_structured
+from app.ai.routing import pick
 
 
 class NewLine(BaseModel):
@@ -220,6 +221,8 @@ class ClaudeMapper:
         self._model = model
 
     async def update(self, ctx: MapContext) -> MapUpdate:
+        # A full review (no entry) always gets the strong model.
+        model = pick(self._model, ctx.entry_text, len(ctx.mentioned)) if ctx.entry_text else self._model
         return await ask_structured(
-            self._client, self._model, SYSTEM_PROMPT, render_map(ctx), MapUpdate, 16000
+            self._client, model, SYSTEM_PROMPT, render_map(ctx), MapUpdate, 16000, role="map"
         )

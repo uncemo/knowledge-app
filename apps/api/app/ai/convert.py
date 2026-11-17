@@ -118,7 +118,7 @@ class ClaudeConverter:
             },
             {"type": "text", "text": IMAGE_PROMPT},
         ]
-        return await ask_text(self._client, self._model, content, max_tokens=8000)
+        return await ask_text(self._client, self._model, content, max_tokens=8000, role="read")
 
     async def read_pdf(self, data: bytes) -> str:
         text, pages = pdf_text(data)
@@ -135,7 +135,7 @@ class ClaudeConverter:
             },
             {"type": "text", "text": PDF_PROMPT},
         ]
-        return await ask_text(self._client, self._model, content, max_tokens=16000)
+        return await ask_text(self._client, self._model, content, max_tokens=16000, role="read")
 
     async def read_link(self, url: str) -> str:
         url = check_url(url)
@@ -147,6 +147,7 @@ class ClaudeConverter:
             max_tokens=4000,
             system=LINK_SYSTEM,
             tools=[{"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 2}],
+            role="read",
         )
         return f"Saved link: {url}\n\n{note}"
 

@@ -6,6 +6,8 @@ from typing import TypeVar
 from anthropic import AsyncAnthropic
 from pydantic import BaseModel
 
+from app.ai.usage import record
+
 T = TypeVar("T", bound=BaseModel)
 
 # Models whose safety classifiers can decline a request. For these the API is asked to
@@ -31,17 +33,30 @@ def _check_finished(response) -> None:
         raise ModelError("The answer was longer than fits in one response.")
 
 
+def cached_system(system: str) -> list[dict]:
+    """The instructions never change between calls, so they are cached: a note filed within
+    five minutes of another reads them back at a fraction of the price."""
+    return [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+
+
 async def ask_structured(
-    client: AsyncAnthropic, model: str, system: str, user: str, schema: type[T], max_tokens: int
+    client: AsyncAnthropic,
+    model: str,
+    system: str,
+    user: str,
+    schema: type[T],
+    max_tokens: int,
+    role: str = "other",
 ) -> T:
     response = await client.beta.messages.parse(
         model=model,
         max_tokens=max_tokens,
-        system=system,
+        system=cached_system(system),
         messages=[{"role": "user", "content": user}],
         output_format=schema,
         **_fallback_args(model),
     )
+    await record(role, model, getattr(response, "usage", None))
     _check_finished(response)
     if response.parsed_output is None:
         raise ModelError("The model returned no structured output.")
@@ -61,6 +76,7 @@ async def ask_cited(
     max_tokens: int,
     system: str | None = None,
     tools: list[dict] | None = None,
+    role: str = "other",
 ) -> tuple[str, list[WebSource]]:
     """A text answer, plus the web pages it cites. Server tools are allowed to run to the end."""
     kwargs: dict = {"model": model, "max_tokens": max_tokens, **_fallback_args(model)}
@@ -72,6 +88,7 @@ async def ask_cited(
     sent = list(messages)
     for _ in range(4):
         response = await client.beta.messages.create(messages=sent, **kwargs)
+        await record(role, model, getattr(response, "usage", None))
         if response.stop_reason != "pause_turn":
             break
         # A long server-tool turn paused: send it back unchanged and the server resumes it.
@@ -108,9 +125,10 @@ async def ask_text(
     max_tokens: int,
     system: str | None = None,
     tools: list[dict] | None = None,
+    role: str = "other",
 ) -> str:
     """One question, one text answer."""
     answer, _ = await ask_cited(
-        client, model, [{"role": "user", "content": content}], max_tokens, system, tools
+        client, model, [{"role": "user", "content": content}], max_tokens, system, tools, role
     )
     return answer

@@ -169,3 +169,32 @@ entry_things = Table(
     _pk("thing_id", "things.id"),
     Column("created", Boolean, nullable=False, default=False),
 )
+
+
+class AiUsage(Base):
+    """What one AI call cost."""
+
+    __tablename__ = "ai_usage"
+
+    id: Mapped[uuid.UUID] = _id()
+    role: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    input_tokens: Mapped[int] = mapped_column(default=0)
+    output_tokens: Mapped[int] = mapped_column(default=0)
+    cache_read: Mapped[int] = mapped_column(default=0)
+    cache_write: Mapped[int] = mapped_column(default=0)
+    batch: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = _created()
+
+
+class AiBatch(Base):
+    """Work sent to the AI to be done later at half price."""
+
+    __tablename__ = "ai_batches"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    kind: Mapped[str] = mapped_column(Text)
+    state: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    status: Mapped[str] = mapped_column(Text, default="pending")
+    created_at: Mapped[datetime] = _created()
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

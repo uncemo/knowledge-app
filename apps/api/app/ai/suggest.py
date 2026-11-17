@@ -7,7 +7,8 @@ from typing import Protocol
 from anthropic import AsyncAnthropic
 from pydantic import BaseModel, Field
 
-from app.ai.claude import ask_structured
+from app.ai.claude import ModelError, ask_structured, cached_system
+from app.ai.usage import record
 from app.ai.mapping import MapContext, MapLine, MapThing, render_map
 
 
@@ -172,10 +173,52 @@ class ClaudeSuggester:
 
     async def suggest(self, ctx: SuggestContext) -> Proposals:
         return await ask_structured(
-            self._client, self._model, SYSTEM_PROMPT, render_suggest(ctx), Proposals, 16000
+            self._client, self._model, SYSTEM_PROMPT, render_suggest(ctx), Proposals, 16000,
+            role="suggest",
         )
 
     async def tidy(self, ctx: SuggestContext) -> Tidy:
         return await ask_structured(
-            self._client, self._model, TIDY_PROMPT, render_tidy(ctx), Tidy, 8000
+            self._client, self._model, TIDY_PROMPT, render_tidy(ctx), Tidy, 8000, role="tidy"
         )
+
+    # ---- The daily look, sent as a batch: done within the day at half the price ---------
+
+    async def submit(self, ctx: SuggestContext) -> str:
+        """Send the request to be done later. Returns the batch id to collect it by."""
+        from anthropic import transform_schema
+
+        batch = await self._client.messages.batches.create(
+            requests=[
+                {
+                    "custom_id": "suggest",
+                    "params": {
+                        "model": self._model,
+                        "max_tokens": 16000,
+                        "system": cached_system(SYSTEM_PROMPT),
+                        "messages": [{"role": "user", "content": render_suggest(ctx)}],
+                        "output_config": {
+                            "format": {"type": "json_schema", "schema": transform_schema(Proposals)}
+                        },
+                    },
+                }
+            ]
+        )
+        return batch.id
+
+    async def collect(self, batch_id: str) -> Proposals | None:
+        """The proposals once the batch is done; None while it is still running."""
+        batch = await self._client.messages.batches.retrieve(batch_id)
+        if batch.processing_status != "ended":
+            return None
+        async for item in await self._client.messages.batches.results(batch_id):
+            result = item.result
+            if result.type != "succeeded":
+                raise ModelError(f"The batch request {result.type}.")
+            message = result.message
+            await record("suggest", self._model, message.usage, batch=True)
+            if message.stop_reason in ("refusal", "max_tokens"):
+                raise ModelError(f"The batch request stopped: {message.stop_reason}.")
+            text = "".join(b.text for b in message.content if b.type == "text")
+            return Proposals.model_validate_json(text)
+        raise ModelError("The batch returned nothing.")

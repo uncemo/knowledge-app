@@ -15,9 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai import Services
 from app.config import get_settings
-from app.models import Entry, Suggestion, utcnow
+from app.models import AiBatch, Entry, Suggestion, utcnow
 from app.services.pipeline import process_entry
-from app.services.suggestions import run_suggestions
+from app.services.suggestions import collect_suggestions, run_suggestions, submit_suggestions
 from app.services.tidy import run_tidy
 
 log = logging.getLogger(__name__)
@@ -63,17 +63,43 @@ async def file_waiting(sessions: async_sessionmaker, services: Services, max_att
         return done
 
 
+# A batch is normally done within the hour and always within a day.
+BATCH_GIVE_UP = timedelta(hours=25)
+
+
 async def suggest_if_due(sessions: async_sessionmaker, services: Services, every_hours: int) -> int:
     """Look across the map for suggestions and for things to tidy.
 
-    At most once per period, and only if notes were added since the last time.
+    At most once per period, and only if notes were added since the last look. The look is
+    sent as a batch (half price) when the AI client can do that, and collected on a later
+    pass. Returns how many suggestions were added.
     """
     if every_hours <= 0:
         return 0
+    batching = hasattr(services.suggester, "submit")
     async with sessions() as session:
-        last = await session.scalar(
+        waiting = await session.scalar(
+            select(AiBatch)
+            .where(AiBatch.kind == "suggest", AiBatch.status == "pending")
+            .order_by(AiBatch.created_at.desc())
+            .limit(1)
+        )
+        if waiting is not None and batching:
+            if utcnow() - waiting.created_at > BATCH_GIVE_UP:
+                waiting.status, waiting.ended_at = "failed", utcnow()
+                await session.commit()
+            else:
+                made = await collect_suggestions(session, services, waiting)
+                return len(made or [])
+
+        # The last look: a stored suggestion or a batch, so a look that found nothing still counts.
+        last_suggestion = await session.scalar(
             select(func.max(Suggestion.created_at)).where(Suggestion.kind.in_(["idea", "link"]))
         )
+        last_batch = await session.scalar(
+            select(func.max(AiBatch.created_at)).where(AiBatch.kind == "suggest")
+        )
+        last = max((t for t in (last_suggestion, last_batch) if t is not None), default=None)
         if last is not None and utcnow() - last < timedelta(hours=every_hours):
             return 0
         newest = await session.scalar(
@@ -81,7 +107,11 @@ async def suggest_if_due(sessions: async_sessionmaker, services: Services, every
         )
         if newest is None or (last is not None and newest <= last):
             return 0  # nothing new to think about
-        made = len(await run_suggestions(session, services))
+        made = 0
+        if batching:
+            await submit_suggestions(session, services)
+        else:
+            made = len(await run_suggestions(session, services))
         tidied = await run_tidy(session, services)
         if tidied:
             log.info("Tidied: %s", "; ".join(tidied))

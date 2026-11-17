@@ -309,3 +309,39 @@ async def test_deleting_or_merging_needs_no_ai(client, db):
     app.dependency_overrides[maybe_ai_services] = lambda: None
     assert (await client.post(f"/suggestions/{s.id}/accept")).status_code == 200
     assert (await client.post(f"/suggestions/{idea.id}/accept")).status_code == 503
+
+
+async def test_the_daily_look_goes_as_a_half_price_batch(db, add, services, session_factory):
+    from app.models import AiBatch, Thing
+    from tests.fakes import BatchingSuggester
+
+    await build(add)
+    svc = services(None)
+    svc.suggester = BatchingSuggester(propose)
+
+    assert await suggest_if_due(session_factory, svc, every_hours=24) == 0  # sent, not back yet
+    batch = (await db.scalars(select(AiBatch))).one()
+    assert batch.status == "pending" and batch.state["handles"]
+    assert await suggest_if_due(session_factory, svc, every_hours=24) == 0  # still running
+    assert len(svc.suggester.submitted) == 1  # not sent twice
+
+    svc.suggester.ready = True
+    assert await suggest_if_due(session_factory, svc, every_hours=24) == 2  # collected and stored
+    await db.refresh(batch)
+    assert batch.status == "done"
+    assert await suggest_if_due(session_factory, svc, every_hours=24) == 0
+    assert len(svc.suggester.submitted) == 1  # not again today
+    assert await db.scalar(select(func.count()).select_from(Thing)) > 0
+
+
+async def test_a_look_that_found_nothing_is_not_repeated_every_few_minutes(db, add, services, session_factory, suggester):
+    await build(add)
+    svc = services(None)  # the live suggester proposes nothing
+    from tests.fakes import BatchingSuggester
+
+    svc.suggester = BatchingSuggester()
+    svc.suggester.ready = True
+    await suggest_if_due(session_factory, svc, every_hours=24)  # one batch, finds nothing
+    await suggest_if_due(session_factory, svc, every_hours=24)  # collected
+    await suggest_if_due(session_factory, svc, every_hours=24)
+    assert len(svc.suggester.submitted) == 1

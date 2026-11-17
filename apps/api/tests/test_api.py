@@ -46,3 +46,18 @@ async def test_capture_rejects_empty_text(client):
 async def test_unknown_entry_is_404(client):
     response = await client.get("/entries/00000000-0000-0000-0000-000000000000")
     assert response.status_code == 404
+
+
+async def test_ai_usage_is_summed_per_step(client, db):
+    from app.models import AiUsage
+
+    db.add_all([
+        AiUsage(role="extract", model="claude-sonnet-5-5", input_tokens=900, output_tokens=200, cache_read=2500),
+        AiUsage(role="extract", model="claude-sonnet-5-5", input_tokens=800, output_tokens=150, cache_write=2500),
+        AiUsage(role="suggest", model="claude-fable-5-2", input_tokens=5000, output_tokens=900, batch=True),
+    ])
+    await db.commit()
+    steps = (await client.get("/ai/usage")).json()["steps"]
+    extract = next(s for s in steps if s["role"] == "extract")
+    assert extract["calls"] == 2 and extract["input_tokens"] == 1700 and extract["cache_read"] == 2500
+    assert next(s for s in steps if s["role"] == "suggest")["batch"] is True

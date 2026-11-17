@@ -245,3 +245,22 @@ def extraction(things=(), facts=(), ended_facts=(), entry_tags=(), title="Note")
         ended_facts=[EndedFact(fact=h, ended_on=d) for h, d in ended_facts],
         entry_tags=list(entry_tags),
     )
+
+
+class BatchingSuggester(ScriptedSuggester):
+    """Like the real client: the daily look is submitted, then collected once it is ready."""
+
+    def __init__(self, script=None):
+        super().__init__(script)
+        self.ready = False
+        self.submitted: dict[str, object] = {}
+
+    async def submit(self, ctx):
+        batch_id = f"batch_{len(self.submitted) + 1}"
+        self.submitted[batch_id] = ctx
+        return batch_id
+
+    async def collect(self, batch_id):
+        if not self.ready:
+            return None
+        return await self.suggest(self.submitted[batch_id])

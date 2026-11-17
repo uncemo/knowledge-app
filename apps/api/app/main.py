@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.auth import require_auth
 from app.config import get_settings
 from app.db import SessionLocal
-from app.routers import ask, entries, suggestions, tags, things
+from app.routers import ask, entries, suggestions, tags, things, usage
 from app.worker import run_forever
 
 _settings = get_settings()
@@ -43,6 +43,7 @@ app.include_router(things.router, dependencies=[Depends(require_auth)])
 app.include_router(ask.router, dependencies=[Depends(require_auth)])
 app.include_router(suggestions.router, dependencies=[Depends(require_auth)])
 app.include_router(tags.router, dependencies=[Depends(require_auth)])
+app.include_router(usage.router, dependencies=[Depends(require_auth)])
 
 
 @app.get("/health")

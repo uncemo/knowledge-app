@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     # Reads photos, scanned PDFs and web pages into text before filing.
     reader_model: str = "claude-sonnet-5-5"
     embedding_model: str = "voyage-4"
+    # Short, simple notes ("met Zed at lunch") are filed and mapped by this cheaper model
+    # instead. Empty turns it off.
+    light_model: str = "claude-sonnet-5-5"
+    light_note_chars: int = 400
+    light_note_things: int = 4
 
     # Voice notes: any OpenAI-compatible transcription endpoint. Off until the key is set.
     transcribe_api_key: str = ""

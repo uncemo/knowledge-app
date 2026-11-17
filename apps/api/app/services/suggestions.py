@@ -16,6 +16,7 @@ from app.ai import Services
 from app.ai.suggest import SuggestContext
 from app.config import get_settings
 from app.models import (
+    AiBatch,
     Entry,
     Link,
     Suggestion,
@@ -24,6 +25,7 @@ from app.models import (
     entry_things,
     link_tags,
     thing_tags,
+    utcnow,
 )
 from app.schemas import SuggestionOut, ThingRef
 from app.services.mapping import load_view, relevant_thing_ids
@@ -91,13 +93,61 @@ async def run_suggestions(
     mode: str | None = None,
 ) -> list[Suggestion]:
     """Ask for proposals over a slice of the map and store the new ones. Returns those stored."""
+    prepared = await _prepare(session, focus, mode)
+    if prepared is None:
+        return []
+    ctx, by_handle = prepared
+    return await _store(session, await services.suggester.suggest(ctx), by_handle)
+
+
+async def submit_suggestions(session: AsyncSession, services: Services) -> AiBatch | None:
+    """The daily look, sent as a batch (half price). Collected by collect_suggestions."""
+    prepared = await _prepare(session, None, None)
+    if prepared is None:
+        return None
+    ctx, by_handle = prepared
+    batch_id = await services.suggester.submit(ctx)
+    batch = AiBatch(
+        id=batch_id,
+        kind="suggest",
+        state={"handles": {h: str(t.id) for h, t in by_handle.items()}},
+    )
+    session.add(batch)
+    await session.commit()
+    return batch
+
+
+async def collect_suggestions(
+    session: AsyncSession, services: Services, batch: AiBatch
+) -> list[Suggestion] | None:
+    """Store a finished batch's proposals. None while it is still running."""
+    try:
+        proposals = await services.suggester.collect(batch.id)
+    except Exception:
+        batch.status, batch.ended_at = "failed", utcnow()
+        await session.commit()
+        raise
+    if proposals is None:
+        return None
+    # The map may have changed meanwhile: pages deleted since are simply left out.
+    ids = {h: uuid.UUID(i) for h, i in (batch.state.get("handles") or {}).items()}
+    things = {t.id: t for t in await session.scalars(select(Thing).where(Thing.id.in_(ids.values())))}
+    by_handle = {h: things[i] for h, i in ids.items() if i in things}
+    batch.status, batch.ended_at = "done", utcnow()
+    return await _store(session, proposals, by_handle)
+
+
+async def _prepare(
+    session: AsyncSession, focus: Thing | None, mode: str | None
+) -> tuple[SuggestContext, dict[str, Thing]] | None:
+    """What the model is shown, and which page each handle stands for."""
     if focus is not None:
         ids = await relevant_thing_ids(session, [focus.id], None, get_settings().map_limit)
         things = list((await session.scalars(select(Thing).where(Thing.id.in_(ids)))).all())
     else:
         things = await _slice_of_map(session)
     if len(things) < 3:
-        return []  # too little to combine
+        return None  # too little to combine
     if focus is None:
         waiting = await session.scalar(
             select(func.count())
@@ -105,7 +155,7 @@ async def run_suggestions(
             .where(Suggestion.status == "pending", Suggestion.kind.in_(["idea", "link"]))
         )
         if waiting >= MAX_WAITING:
-            return []  # the feed is full: let me get through what is there first
+            return None  # the feed is full: let me get through what is there first
 
     view = await load_view(session, things)
     already = list(
@@ -128,7 +178,10 @@ async def run_suggestions(
         focus=view.handle_of.get(focus.id) if focus else None,
         mode=mode,
     )
-    proposals = await services.suggester.suggest(ctx)
+    return ctx, dict(view.by_handle)
+
+
+async def _store(session: AsyncSession, proposals, by_handle: dict[str, Thing]) -> list[Suggestion]:
     # Only the strongest few: a feed full of weak proposals stops being read.
     ranked = sorted(
         [*proposals.ideas, *proposals.connections], key=lambda p: p.score, reverse=True
@@ -136,7 +189,7 @@ async def run_suggestions(
     best = [p for p in ranked if p.score >= MIN_SCORE][:MAX_PER_RUN]
     proposals.ideas = [p for p in proposals.ideas if any(p is b for b in best)]
     proposals.connections = [p for p in proposals.connections if any(p is b for b in best)]
-    names = {handle: thing.name for handle, thing in view.by_handle.items()}
+    names = {handle: thing.name for handle, thing in by_handle.items()}
 
     stored: list[uuid.UUID] = []
 
@@ -162,7 +215,7 @@ async def run_suggestions(
 
     for idea in proposals.ideas:
         title = " ".join(_plain(idea.title, names).split())
-        used = list(dict.fromkeys(view.by_handle[h].id for h in idea.things if h in view.by_handle))
+        used = list(dict.fromkeys(by_handle[h].id for h in idea.things if h in by_handle))
         if not title or not used:
             continue  # an idea must rest on things in the map
         await store(
@@ -175,7 +228,7 @@ async def run_suggestions(
         )
 
     for link in proposals.connections:
-        source, target = view.by_handle.get(link.source), view.by_handle.get(link.target)
+        source, target = by_handle.get(link.source), by_handle.get(link.target)
         relation = " ".join(link.relation.lower().split())
         if source is None or target is None or source.id == target.id or not relation:
             continue

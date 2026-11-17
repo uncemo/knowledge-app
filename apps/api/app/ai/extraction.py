@@ -12,6 +12,7 @@ from anthropic import AsyncAnthropic
 from pydantic import BaseModel, Field
 
 from app.ai.claude import ask_structured
+from app.ai.routing import pick
 
 
 
@@ -251,6 +252,7 @@ class ClaudeExtractor:
         self._model = model
 
     async def extract(self, ctx: ExtractionContext) -> Extraction:
+        model = pick(self._model, ctx.entry_text)
         return await ask_structured(
-            self._client, self._model, SYSTEM_PROMPT, render_context(ctx), Extraction, 8000
+            self._client, model, SYSTEM_PROMPT, render_context(ctx), Extraction, 8000, role="extract"
         )

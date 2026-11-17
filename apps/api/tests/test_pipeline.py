@@ -287,3 +287,19 @@ async def test_i_have_my_own_page_and_details_about_me_go_on_it(db, add):
     selves = (await db.scalars(select(Thing).where(Thing.is_self))).all()
     assert len(selves) == 1  # one page for me, however many entries
     assert await count(db, Fact) == 3
+
+
+async def test_a_note_only_about_me_skips_the_map_model(db, add):
+    """Nothing to connect, so the second (and dearest) AI step is not asked."""
+    from tests.fakes import ScriptedMapper
+
+    only_me = ScriptedExtractor(
+        lambda ctx: extraction(things=[thing("me", "Me", existing="C1")], facts=[fact("me", "Slept badly")])
+    )
+    mapper = ScriptedMapper()
+    await add("Seeded so the map is not empty", ScriptedExtractor(selin_dating_mehmet))
+    detail = await add("I slept badly", only_me, mapper)
+    assert detail.status == "done" and mapper.calls == []
+
+    await add("Selin is dating Mehmet", ScriptedExtractor(selin_dating_mehmet), mapper)
+    assert len(mapper.calls) == 1  # a note about others still gets its lines drawn

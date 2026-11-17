@@ -160,6 +160,9 @@ async def _file_entry(
         session, entry, today, extraction, by_handle, facts_by_handle, tags, embedder, me
     )
 
+    if not any(t.id != me.id for t in mentioned):
+        return  # only about me ("slept badly"): no line to draw, so the map model is not asked
+
     await update_map(
         session,
         tags,
