@@ -469,13 +469,21 @@ export class MapEngine {
     this.islandRank = new Int32Array(n).fill(-1);
     const members: number[][] = Array.from({ length: found.count }, () => []);
     for (let i = 0; i < n; i++) if (found.of[i] >= 0) members[found.of[i]].push(i);
-    const usedTags = new Set<string>();
+    // Lines inside each island: its central person is the one with the most.
+    const inside = new Int32Array(n);
+    for (const e of s.graph.edges) {
+      const g = found.of[e.s];
+      if (g >= 0 && g === found.of[e.t]) {
+        inside[e.s]++;
+        inside[e.t]++;
+      }
+    }
     this.islands = members.map((m) => {
       const top = m.filter((i) => nodes[i].tier === 0 && !nodes[i].is_self).sort((a, b) => nodes[a].rank - nodes[b].rank);
       // The map is about people: an island's people are named first when it opens.
       const people = top.filter((i) => nodes[i].kind === 'person');
       [...people, ...top.filter((i) => nodes[i].kind !== 'person')].forEach((i, k) => (this.islandRank[i] = k));
-      return { name: islandName(nodes, top, usedTags), members: m, top, cx: 0, cy: 0, cz: 0, r: 60 };
+      return { name: islandName(nodes, top, inside), members: m, top, cx: 0, cy: 0, cz: 0, r: 60 };
     });
     const c = found.count;
     this.isx = new Float32Array(c);
@@ -1286,28 +1294,14 @@ const now = () => (typeof performance !== 'undefined' ? performance.now() : Date
 const easeOutBack = (t: number) => 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow(t - 1, 2);
 
 /**
- * An island's name, short so many fit side by side (islands come biggest first). The map is about
- * people, so: a tag most of its main pages share ("friends/school" -> "School"), if no bigger
- * island took it; else its best connected person; else its best connected page.
+ * An island is named after its central person: the one with the most lines inside it (ties: the
+ * better connected overall). Without people, its best connected page.
  */
-function islandName(nodes: MapScene['graph']['nodes'], top: number[], usedTags: Set<string>): string {
+function islandName(nodes: MapScene['graph']['nodes'], top: number[], inside: Int32Array): string {
   if (!top.length) return '';
-  const count = new Map<string, number>();
-  for (const i of top) for (const tag of new Set(nodes[i].tags)) count.set(tag, (count.get(tag) ?? 0) + 1);
-  const best = [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  for (const [tag, c] of best) {
-    if (c < Math.max(2, 0.35 * top.length)) break;
-    const word = tagWord(tag);
-    if (!word || usedTags.has(word.toLowerCase())) continue;
-    usedTags.add(word.toLowerCase());
-    return word;
-  }
-  const person = top.find((i) => nodes[i].kind === 'person');
-  return nodes[person ?? top[0]].label;
-}
-
-/** "friends/school" -> "School", "acme-team" -> "Acme team". */
-function tagWord(tag: string): string {
-  const leaf = (tag.split('/').pop() ?? '').replace(/[-_]+/g, ' ').trim();
-  return leaf ? leaf[0].toUpperCase() + leaf.slice(1) : '';
+  const people = top.filter((i) => nodes[i].kind === 'person');
+  const pool = people.length ? people : top;
+  let best = pool[0];
+  for (const i of pool) if (inside[i] > inside[best] || (inside[i] === inside[best] && nodes[i].rank < nodes[best].rank)) best = i;
+  return nodes[best].label;
 }

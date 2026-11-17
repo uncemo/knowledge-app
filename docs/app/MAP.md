@@ -26,9 +26,9 @@ stable placement still work as described).
   resize and refocus; a new `onContextCreate` gets the old engine's scene and camera; MSAA only
   on real devices (5× slower on the Simulator); `getParameter(FRAMEBUFFER_BINDING)` throws.
 - **Zoom levels** (2026-11-17): the renderer finds the layout's islands again (`islandsOf`,
-  same Louvain groups) and names each one, people first: a tag most of its main pages share (`friends/school` -> "School", each tag
-  used once, biggest island first), else its best connected person, else its best page; an open
-  island names its people first, and company and idea bubbles are drawn a little smaller. Tags travel with the map and its device cache. An island smaller than `ISLAND_OPEN_PT` (80 pt radius)
+  same Louvain groups) and names each one after its central person (most lines inside the island; ties by overall rank;
+  no people: its best page). An open island names its people first, and company and idea
+  bubbles are drawn a little smaller. Tags travel with the map and its device cache. An island smaller than `ISLAND_OPEN_PT` (80 pt radius)
   on screen shows only its name; bigger, its 3 best pages are named, then any page whose bubble
   is big enough, small things up close. Names pop in (grow from 70% with a slight overshoot).
   Tapping a name selects its page; tapping an island's name flies in until it opens. Tilt is kept
