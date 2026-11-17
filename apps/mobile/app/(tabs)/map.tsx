@@ -40,7 +40,7 @@ export default function MapScreen() {
       if (!alive) return;
       if (cached && !placedRef.current) {
         placedRef.current = cached;
-        setScene({ graph: cached.graph, x: cached.x, y: cached.y, settling: false, fresh: NO_FRESH });
+        setScene({ graph: cached.graph, x: cached.x, y: cached.y, z: cached.z, settling: false, fresh: NO_FRESH });
       }
       setBoot({ camera });
     });
@@ -58,11 +58,11 @@ export default function MapScreen() {
     const base = placedRef.current;
     if (base && sameGraph(base.graph, serverGraph)) return;
     const job = placeGraph(serverGraph, base, (p) =>
-      setScene({ graph: serverGraph, x: p.x, y: p.y, settling: true, fresh: NO_FRESH }),
+      setScene({ graph: serverGraph, x: p.x, y: p.y, z: p.z, settling: true, fresh: NO_FRESH }),
     );
     job.promise.then(
       (p) => {
-        const done: CachedMap = { graph: serverGraph, x: p.x, y: p.y, loose: p.loose };
+        const done: CachedMap = { graph: serverGraph, x: p.x, y: p.y, z: p.z, loose: p.loose };
         placedRef.current = done;
         setLayoutFailed(null);
         setScene({ ...done, settling: false, fresh: p.fresh });

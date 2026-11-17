@@ -1,11 +1,13 @@
 /**
- * The map canvas on web: CanvasKit (public/canvaskit.wasm) must load before any Skia module runs,
- * and routes are pre-rendered in Node, so the Skia canvas is imported lazily, only in the browser.
+ * The map canvas on web: routes are pre-rendered in Node, so the 3D map (three.js, WebGL) is
+ * imported lazily, only in the browser.
  */
+import { Suspense, lazy } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
-import { WithSkiaWeb } from '@shopify/react-native-skia/lib/module/web';
 import { useTheme } from '@/src/theme';
 import type { MapCanvasProps } from './mapTypes';
+
+const GLMap = lazy(() => import('./gl/GLMap'));
 
 function Loading() {
   const t = useTheme();
@@ -18,12 +20,9 @@ function Loading() {
 
 export function MapCanvas(props: MapCanvasProps) {
   return (
-    <WithSkiaWeb
-      opts={{ locateFile: (file: string) => `/${file}` }}
-      getComponent={() => import('./canvas/SkiaMap')}
-      componentProps={props}
-      fallback={<Loading />}
-    />
+    <Suspense fallback={<Loading />}>
+      <GLMap {...props} />
+    </Suspense>
   );
 }
 

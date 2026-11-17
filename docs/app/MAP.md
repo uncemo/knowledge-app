@@ -4,6 +4,28 @@ Owner: Map tab (`app/(tabs)/map.tsx`). Replaces the Around / Overview / group vi
 `react-native-svg` canvas. DESIGN.md 4.9 points here. Contract between the two builders:
 `apps/mobile/src/features/more/graph/mapTypes.ts`.
 
+## 0. Now 3D (2026-11-17) — read this first
+
+The 2D Skia canvas was replaced by a 3D map. Where this note and the sections below disagree,
+this note wins; the sections below describe the earlier 2D design (search, cards, cache and
+stable placement still work as described).
+
+- **Layout** (`layoutEngine.ts`): d3-force-3d. Groups are found with **Louvain** (label
+  propagation merged everything into one group on dense maps) and placed as islands on a gently
+  tilted plane; pages with no lines sit on rings around the edge. Cache keys `map.*.v4`.
+- **Drawing** (`gl/engine.ts`, three.js through expo-gl): bubbles are **sphere impostors** (one
+  point each, shaded in the fragment shader), lines are **screen-space triangle strips** (GL
+  lines were ~50 ms/frame on the iOS Simulator), both opaque with colours pre-mixed with the
+  background and fog. Names are Skia-drawn textures on billboards (canvas 2D on web), always on
+  top, at most 36, landmarks (best connected 40) named at any zoom. Draws only when something
+  changes.
+- **Controls**: drag turns, pinch zooms toward the fingers, two fingers move, tap a bubble.
+- **expo-gl pitfalls (iOS)**: keep the GLView *outside* the GestureDetector (moving it in the
+  view tree stops presentation for good); GPU objects made in the first moments of a context can
+  be lost, so the engine rebuilds at 0.4 s and 1.5 s and keeps drawing for 1 s after start,
+  resize and refocus; a new `onContextCreate` gets the old engine's scene and camera; MSAA only
+  on real devices (5× slower on the Simulator); `getParameter(FRAMEBUFFER_BINDING)` throws.
+
 ## 1. What it is
 
 One simple map of everything, like a city map: pan and pinch around it. No modes, no overview,

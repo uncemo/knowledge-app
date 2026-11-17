@@ -1,16 +1,16 @@
 /**
  * The contract between the map SCREEN (app/(tabs)/map.tsx, data, layout, cache, search) and the
- * map RENDERER (MapCanvas + canvas/*: Skia drawing, camera, gestures, labels, hit testing).
+ * map RENDERER (MapCanvas + gl/*: three.js drawing in 3D, orbit camera, gestures, names, taps).
  * See docs/app/MAP.md. Both sides build against this file; change it only together.
  *
- * Rules for this file: plain TypeScript only. It must not import Skia, Reanimated or d3, so the
+ * Rules for this file: plain TypeScript only. It must not import three, Skia, Reanimated or d3, so the
  * screen side (and web static rendering) never pulls the renderer's native modules in.
  */
 import type { OpinionHolder } from '@/src/api/types';
 
 // ---------------------------------------------------------------------------------------------
-// World units. The layout is in "world units": at zoom k = 1 one unit is one point on screen.
-// The layout engine is tuned so that at k = 1 every page has room for its name (MAP.md 5).
+// World units. The map is a 3D space in "world units"; a bubble's radius is a few units and a
+// line between two main pages about LINK_MAIN long.
 // ---------------------------------------------------------------------------------------------
 
 /** Ideal line length between two main pages, in world units. */
@@ -80,13 +80,14 @@ export type MapGraph = {
 };
 
 /**
- * A graph plus where each page sits, in world units. `x[i]`, `y[i]` belong to `graph.nodes[i]`.
+ * A graph plus where each page sits, in world units. `x[i]`, `y[i]`, `z[i]` belong to `graph.nodes[i]`.
  * A new MapScene object means "redraw"; the renderer compares by identity.
  */
 export type MapScene = {
   graph: MapGraph;
   x: Float32Array;
   y: Float32Array;
+  z: Float32Array;
   /**
    * True while the very first layout is still running (positions keep improving and a new scene
    * arrives every few hundred ms). The renderer keeps the camera fitted to the whole map while
@@ -97,8 +98,11 @@ export type MapScene = {
   fresh: ReadonlySet<number>;
 };
 
-/** The camera: the world point shown at the centre of the clear area, and the zoom. */
-export type MapCamera = { cx: number; cy: number; k: number };
+/**
+ * The orbit camera: it looks at the target point (tx, ty, tz) from `dist` units away, turned
+ * `yaw` radians around the vertical and tilted `pitch` radians up or down.
+ */
+export type MapCamera = { tx: number; ty: number; tz: number; dist: number; yaw: number; pitch: number };
 
 /**
  * A one-off camera move asked for by the screen. The renderer acts once per new `nonce`.
