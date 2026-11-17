@@ -283,7 +283,7 @@ function StatusBlock({ entry, onRetried }: { entry: EntryDetail; onRetried: () =
         {pending ? (
           <Text variant="subhead" tone="muted">
             {unavailable
-              ? "The assistant isn't set up on your server yet, so this will be filed once it is."
+              ? "The AI isn't set up on your server yet, so this will be filed once it is."
               : longWait
                 ? 'It will be filed once the assistant can get to it.'
                 : 'This usually takes under a minute.'}

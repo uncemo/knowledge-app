@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import Services
 from app.db import get_db
 from app.models import Suggestion, Thing
-from app.routers.ask import ai_services
+from app.routers.ask import ai_services, maybe_ai_services
 from app.schemas import MergeIn, SuggestIn, SuggestionOut, ThingProfile
 from app.services.merge import merge_things
 from app.services.suggestions import accept, run_suggestions, set_status, suggestion_out
@@ -59,10 +59,15 @@ async def run(db: AsyncSession = Depends(get_db), services: Services = Depends(a
 async def accept_suggestion(
     suggestion_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
-    services: Services = Depends(ai_services),
+    services: Services | None = Depends(maybe_ai_services),
 ):
-    """Make it part of the map: a line, a new idea, or two pages merged into one."""
+    """Make it part of the map: a line, a new idea, or two pages merged into one.
+
+    Only a new idea needs the AI (its page is embedded); lines, merges and deletes do not.
+    """
     suggestion = await _undecided(db, suggestion_id, "accepted")
+    if suggestion.kind == "idea" and suggestion.status != "accepted" and services is None:
+        ai_services()  # raises the usual 503
     try:
         suggestion = await accept(db, services, suggestion)
     except LookupError as exc:

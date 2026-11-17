@@ -29,7 +29,7 @@ export const ERROR_COPY = {
   notFound: { title: 'This page no longer exists.', body: 'It may have been merged or deleted.' },
   invalid: { title: 'Something went wrong on our side.', body: 'Nothing was lost.' },
   unsupported: { title: 'This kind of file cannot be saved.', body: 'Send a photo, a PDF or a voice note.' },
-  aiOff: { title: "The assistant isn't set up on your server yet.", body: '' },
+  aiOff: { title: "The AI isn't set up on your server yet.", body: '' },
   voiceOff: { title: "Voice notes aren't set up on your server yet.", body: 'Type it instead.' },
   storageOff: { title: "File storage isn't set up on your server.", body: '' },
   auth: { title: "Your token wasn't accepted.", body: 'Enter it again.' },

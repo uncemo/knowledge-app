@@ -287,3 +287,25 @@ async def test_no_new_suggestions_while_the_feed_is_full(client, add, suggester,
 
     assert (await client.post("/suggestions/run")).json() == []
     assert suggester.calls == []  # the AI is not even asked until I get through the feed
+
+
+async def test_deleting_or_merging_needs_no_ai(client, db):
+    """Only a new idea uses the AI; a delete suggestion is accepted with the keys missing."""
+    import uuid as _uuid
+
+    from app.main import app
+    from app.models import Suggestion, Thing
+    from app.routers.ask import maybe_ai_services
+
+    t = Thing(id=_uuid.uuid4(), name="Old group", type="person", aliases=[], name_keys=["old group"])
+    db.add(t)
+    await db.flush()
+    s = Suggestion(id=_uuid.uuid4(), kind="delete", title="Delete Old group?", body="", status="pending",
+                   payload={"thing_id": str(t.id)}, source_thing_ids=[t.id], source_entry_ids=[], dedupe_key=f"delete:{t.id}")
+    idea = Suggestion(id=_uuid.uuid4(), kind="idea", title="An idea", body="", status="pending",
+                      payload={}, source_thing_ids=[], source_entry_ids=[], dedupe_key="idea:x")
+    db.add_all([s, idea])
+    await db.commit()
+    app.dependency_overrides[maybe_ai_services] = lambda: None
+    assert (await client.post(f"/suggestions/{s.id}/accept")).status_code == 200
+    assert (await client.post(f"/suggestions/{idea.id}/accept")).status_code == 503

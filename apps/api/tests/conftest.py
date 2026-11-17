@@ -17,7 +17,7 @@ from app.services.entries import entry_detail
 from app.services.pipeline import process_entry
 from app.ai import Services, get_converter, get_storage
 from app.storage import LocalStorage
-from app.routers.ask import ai_services
+from app.routers.ask import ai_services, maybe_ai_services
 from tests.fakes import FakeAsker, FakeConverter, FakeEmbedder, ScriptedMapper, ScriptedSuggester
 
 # Tests need a real Postgres with pgvector (matching is done in SQL). They use their own database.
@@ -133,6 +133,7 @@ async def client(session_factory, services, converter, storage):
     app.dependency_overrides[get_converter] = lambda: converter
     app.dependency_overrides[get_storage] = lambda: storage
     app.dependency_overrides[ai_services] = lambda: services(holder.get("extractor"))
+    app.dependency_overrides[maybe_ai_services] = lambda: services(holder.get("extractor"))
     transport = ASGITransport(app=app)
     headers = {"Authorization": f"Bearer {get_settings().api_token}"}
     async with AsyncClient(transport=transport, base_url="http://test", headers=headers) as c:

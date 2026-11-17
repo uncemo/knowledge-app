@@ -247,7 +247,7 @@ async def suggestion_out(session: AsyncSession, suggestion: Suggestion) -> Sugge
     )
 
 
-async def accept(session: AsyncSession, services: Services, suggestion: Suggestion) -> Suggestion:
+async def accept(session: AsyncSession, services: Services | None, suggestion: Suggestion) -> Suggestion:
     """Make the suggestion part of the map."""
     if suggestion.status == "accepted":
         return suggestion
@@ -285,6 +285,7 @@ async def accept(session: AsyncSession, services: Services, suggestion: Suggesti
             aliases=[],
             name_keys=name_keys(suggestion.title),
         )
+        assert services is not None, "a new idea needs the AI"
         (idea.embedding,) = await services.embedder.embed([thing_embedding_text(idea)], "document")
         session.add(idea)
         await session.flush()

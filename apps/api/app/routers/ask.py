@@ -23,6 +23,11 @@ def ai_services() -> Services:
     return get_services()
 
 
+def maybe_ai_services() -> Services | None:
+    """The AI services, or None while the keys are missing (for work that rarely needs them)."""
+    return get_services() if get_settings().ai_configured else None
+
+
 @router.post("/ask", response_model=AskOut)
 async def ask(
     body: AskIn,

@@ -38,7 +38,7 @@ type Phase =
 const CONFIRM_TIMEOUT = 6000;
 const DONE_SHOW = 1000;
 const IDEA_DONE_SHOW = 4000;
-const AI_OFF_ACCEPT = "The assistant isn't set up on your server yet, so this can't be accepted now.";
+const AI_OFF_ACCEPT = "The AI isn't set up on your server yet, so this idea can't be added now.";
 
 /** "Accept merges {goes} into {stays}..." (DESIGN.md 4.10, exact copy). */
 export function consequenceText(s: SuggestionOut): string {
