@@ -139,6 +139,10 @@ async def tag_page(name: str, db: AsyncSession = Depends(get_db)):
     )
 
 
+# Values per IN (...) when looking up the lines' tags; Postgres allows 32,767 per query.
+GRAPH_IN_CHUNK = 10_000
+
+
 @router.get("/graph", response_model=GraphOut)
 async def graph(
     tags: list[str] = Query(default_factory=list, description="Objects must carry all of these"),
@@ -182,11 +186,13 @@ async def graph(
         )
     ).all()
     edge_tags: dict[uuid.UUID, list[str]] = {}
-    if links:
+    link_ids = [link.id for link in links]
+    # In parts: Postgres takes at most 32,767 values per query, and a big map has more lines.
+    for i in range(0, len(link_ids), GRAPH_IN_CHUNK):
         for link_id, name in await db.execute(
             select(link_tags.c.link_id, Tag.name)
             .join(Tag, Tag.id == link_tags.c.tag_id)
-            .where(link_tags.c.link_id.in_([link.id for link in links]))
+            .where(link_tags.c.link_id.in_(link_ids[i : i + GRAPH_IN_CHUNK]))
             .order_by(Tag.name)
         ):
             edge_tags.setdefault(link_id, []).append(name)

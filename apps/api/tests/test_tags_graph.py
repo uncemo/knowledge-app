@@ -90,3 +90,13 @@ async def test_the_graph_returns_nodes_and_lines_and_filters_combine(client, add
     empty = (await client.get("/graph", params={"tags": "nothing"})).json()
     assert empty["nodes"] == [] and empty["edges"] == []
     assert (await client.get("/graph", headers={"Authorization": "Bearer no"})).status_code == 401
+
+
+async def test_line_tags_come_back_when_looked_up_in_parts(client, add, monkeypatch):
+    # A big map has more lines than Postgres takes values in one query; the tags are fetched in parts.
+    from app.routers import tags as tags_router
+
+    await build(add)
+    monkeypatch.setattr(tags_router, "GRAPH_IN_CHUNK", 1)
+    edges = (await client.get("/graph")).json()["edges"]
+    assert sorted(e["tags"] for e in edges) == [["friends"], ["work"]]
