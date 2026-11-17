@@ -127,6 +127,7 @@ export default function MapScreen() {
   const [barH, setBarH] = useState(0);
   const [peekH, setPeekH] = useState(0);
   const [keyH, setKeyH] = useState(0);
+  const [filterKinds, setFilterKinds] = useState<string[]>([]);
   const barBottom = barH || safe.top + 60;
 
   // ---- what to show
@@ -200,6 +201,7 @@ export default function MapScreen() {
         <MapCanvas
           scene={scene}
           focusId={focusNode ? focusNode.id : null}
+          filterKinds={filterKinds}
           onTapNode={onTapNode}
           camera={cameraReq}
           initialCamera={boot?.camera ?? null}
@@ -257,7 +259,12 @@ export default function MapScreen() {
 
           {!focusNode && graph && !searching ? (
             <View style={[styles.key, { left: t.spacing.gutter, right: t.spacing.gutter }]} pointerEvents="box-none">
-              <MapKey graph={graph} onLayout={(e) => setKeyH(Math.round(e.nativeEvent.layout.height))} />
+              <MapKey
+                graph={graph}
+                selected={filterKinds}
+                onChange={setFilterKinds}
+                onLayout={(e) => setKeyH(Math.round(e.nativeEvent.layout.height))}
+              />
             </View>
           ) : null}
 

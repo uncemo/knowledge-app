@@ -120,6 +120,8 @@ export type MapCanvasProps = {
   scene: MapScene;
   /** The focused page (highlighted with its neighbours, rest dimmed), or null. */
   focusId: string | null;
+  /** Kinds shown in full (the colour key's filter); the rest dimmed and unnamed. Empty: all. */
+  filterKinds: readonly string[];
   /** A bubble was tapped (its id), or empty space (null). Called on the JS thread. */
   onTapNode: (id: string | null) => void;
   /** Latest camera request from the screen, or null. */

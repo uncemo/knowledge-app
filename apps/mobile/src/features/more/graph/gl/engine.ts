@@ -38,7 +38,16 @@ export type EngineColors = {
   kind: (kind: string) => string;
 };
 
-export type EngineFonts = { main: LabelFont; small: LabelFont; self: LabelFont; focus: LabelFont; island: LabelFont };
+export type EngineFonts = {
+  main: LabelFont;
+  small: LabelFont;
+  self: LabelFont;
+  focus: LabelFont;
+  /** Island names, by how big the island is. */
+  islandBig: LabelFont;
+  island: LabelFont;
+  islandSmall: LabelFont;
+};
 type LabelStyleName = keyof EngineFonts;
 
 /** What a tap landed on: a page (its bubble or its name), or an island's name. */
@@ -283,6 +292,8 @@ export class MapEngine {
 
   private focus = -1;
   private neighbours = new Set<number>();
+  /** Kinds shown in full (the colour key's filter); null: all. You are always shown. */
+  private filter: Set<string> | null = null;
 
   // ---- screen positions of every page, from the last frame (for names and taps)
   private sx = new Float32Array(0);
@@ -299,6 +310,8 @@ export class MapEngine {
   private isy = new Float32Array(0);
   private isr = new Float32Array(0);
   private isd = new Float32Array(0);
+  /** Pages in each island that pass the filter (all its pages when there is none). */
+  private islandCount = new Int32Array(0);
   /** The names on screen now (x0, y0, x1, y1, what: page index or -1 - island), for taps. */
   private nameRects: number[] = [];
 
@@ -467,6 +480,42 @@ export class MapEngine {
     this.isy = new Float32Array(c);
     this.isr = new Float32Array(c);
     this.isd = new Float32Array(c);
+    this.countIslands();
+  }
+
+  private passes(i: number) {
+    const node = this.data!.graph.nodes[i];
+    return !this.filter || node.is_self || this.filter.has(node.kind);
+  }
+
+  private countIslands() {
+    this.islandCount = new Int32Array(this.islands.length);
+    this.islands.forEach((isl, g) => {
+      let c = 0;
+      for (const i of isl.members) if (this.passes(i)) c++;
+      this.islandCount[g] = c;
+    });
+  }
+
+  /** Show only pages of these kinds in full (empty or null: everything). */
+  setFilter(kinds: readonly string[] | null) {
+    const next = kinds && kinds.length ? new Set(kinds) : null;
+    const same = (!next && !this.filter) || (!!next && !!this.filter && next.size === this.filter.size && [...next].every((k) => this.filter!.has(k)));
+    if (same) return;
+    this.filter = next;
+    if (!this.data || !this.bubbles) return;
+    this.countIslands();
+    this.paint();
+    this.buildLines();
+    this.dirty = true;
+  }
+
+  /** An island's name style: its size against the biggest island (counting only what the filter shows). */
+  private islandStyle(g: number): LabelStyleName {
+    let max = 1;
+    for (const c of this.islandCount) if (c > max) max = c;
+    const f = this.islandCount[g] / max;
+    return f >= 0.6 ? 'islandBig' : f >= 0.25 ? 'island' : 'islandSmall';
   }
 
   /** Island centres (from their main pages) and radii, after the pages moved. */
@@ -530,7 +579,7 @@ export class MapEngine {
         c = srgb(hex);
         cache.set(hex, c);
       }
-      const dim = focused && i !== this.focus && !this.neighbours.has(i) ? DIM : 0;
+      const dim = focused ? (i !== this.focus && !this.neighbours.has(i) ? DIM : 0) : this.passes(i) ? 0 : DIM;
       out[i * 3] = c[0] + (bg[0] - c[0]) * dim;
       out[i * 3 + 1] = c[1] + (bg[1] - c[1]) * dim;
       out[i * 3 + 2] = c[2] + (bg[2] - c[2]) * dim;
@@ -551,7 +600,7 @@ export class MapEngine {
     // groups) fade further, so neighbourhoods stay readable.
     const bg = srgb(this.colors.bg);
     const line = srgb(this.colors.line);
-    const strength = this.focus >= 0 ? LINE_OPACITY_FOCUS : LINE_OPACITY;
+    const strength = this.focus >= 0 || this.filter ? LINE_OPACITY_FOCUS : LINE_OPACITY;
     const mix = (a: number[], b: number[], t: number) => a.map((v, k) => v + (b[k] - v) * t);
     const near = mix(line, bg, 1 - strength);
     const far = mix(near, bg, LONG_LINE_FADE);
@@ -926,7 +975,7 @@ export class MapEngine {
     budget.left--;
     const px = rasterLabel(text, {
       font: this.fonts[style],
-      color: style === 'small' || style === 'island' ? this.colors.muted : this.colors.text,
+      color: style === 'small' || style === 'island' || style === 'islandSmall' ? this.colors.muted : this.colors.text,
       halo: this.colors.bg,
     });
     if (!px) {
@@ -1015,9 +1064,9 @@ export class MapEngine {
     };
     if (this.focus < 0) {
       for (let g = 0; g < this.islands.length; g++) {
-        if (this.isd[g] < 0 || this.isOpen(g) || !this.islands[g].name) continue;
+        if (this.isd[g] < 0 || this.isOpen(g) || !this.islands[g].name || !this.islandCount[g]) continue;
         if (!onScreen(this.isx[g], this.isy[g])) continue;
-        add(-1 - g, 5e6 + this.islands[g].members.length);
+        add(-1 - g, 5e6 + this.islandCount[g]);
       }
     }
     for (let i = 0; i < n; i++) {
@@ -1030,6 +1079,7 @@ export class MapEngine {
       else if (node.is_self) add(i, 1e7);
       else {
         if (this.focus >= 0) continue; // while focused, only the focus and its neighbours are named
+        if (!this.passes(i)) continue; // filtered out: not named
         const g = this.islandOf[i] ?? -1;
         const big = r >= (node.tier === 0 ? NAME_MIN_MAIN : NAME_MIN_SMALL);
         let landmark: boolean;
@@ -1139,12 +1189,12 @@ export class MapEngine {
 
   private keyOf(k: number) {
     if (k >= 0) return `${this.data!.graph.nodes[k].id}|${this.styleOf(k)}`;
-    return `island:${this.islands[-1 - k].name}|island`;
+    return `island:${this.islands[-1 - k].name}|${this.islandStyle(-1 - k)}`;
   }
 
   private texOf(k: number, budget: { left: number }) {
     if (k >= 0) return this.texFor(this.data!.graph.nodes[k].label, this.keyOf(k), this.styleOf(k), budget);
-    return this.texFor(this.islands[-1 - k].name, this.keyOf(k), 'island', budget);
+    return this.texFor(this.islands[-1 - k].name, this.keyOf(k), this.islandStyle(-1 - k), budget);
   }
 
   // ------------------------------------------------------------------ taps
@@ -1233,12 +1283,14 @@ const easeOutBack = (t: number) => 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow
 
 /**
  * An island's name, short so many fit side by side (islands come biggest first):
- * 1. a tag most of its main pages share ("friends/school" -> "School"), if no bigger island took it;
- * 2. else the company it centres on, if one of its three best connected pages is a company;
- * 3. else its best connected page.
+ * 1. the company it is built around, if its best connected page is a company ("Kite Studio");
+ * 2. else a tag most of its main pages share ("friends/school" -> "School"), if no bigger island took it;
+ * 3. else a company among its three best connected pages;
+ * 4. else its best connected page.
  */
 function islandName(nodes: MapScene['graph']['nodes'], top: number[], usedTags: Set<string>): string {
   if (!top.length) return '';
+  if (nodes[top[0]].kind === 'company') return nodes[top[0]].label;
   const count = new Map<string, number>();
   for (const i of top) for (const tag of new Set(nodes[i].tags)) count.set(tag, (count.get(tag) ?? 0) + 1);
   const best = [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));

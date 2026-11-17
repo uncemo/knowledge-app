@@ -56,6 +56,7 @@ class MapController {
   private failed = false;
   private scene: MapScene | null = null;
   private focusId: string | null = null;
+  private filterKinds: readonly string[] = [];
   private fonts: EngineFonts | null = null;
   private insets = { top: 0, bottom: 0 };
 
@@ -128,6 +129,7 @@ class MapController {
       engine.touched = old.touched;
       old.dispose();
     }
+    engine.setFilter(this.filterKinds);
     if (this.scene) engine.setFocus(this.focusId ? (this.scene.graph.index.get(this.focusId) ?? -1) : -1);
     this.engine = engine;
     // expo-gl may drop frames drawn before its surface is ready: keep drawing for a moment.
@@ -214,6 +216,11 @@ class MapController {
     }
   }
 
+  setFilter(kinds: readonly string[]) {
+    this.filterKinds = kinds;
+    this.engine?.setFilter(kinds);
+  }
+
   setFocus(scene: MapScene, focusId: string | null) {
     this.focusId = focusId;
     this.engine?.setFocus(focusId ? (scene.graph.index.get(focusId) ?? -1) : -1);
@@ -254,6 +261,7 @@ class MapController {
 export default function GLMap({
   scene,
   focusId,
+  filterKinds,
   onTapNode,
   camera,
   initialCamera,
@@ -297,6 +305,10 @@ export default function GLMap({
   useEffect(() => {
     if (ready) ctl.setScene(scene, initialCamera);
   }, [ctl, ready, scene]); // eslint-disable-line react-hooks/exhaustive-deps -- the first camera is used once
+  const filterKey = filterKinds.join('|');
+  useEffect(() => {
+    if (ready) ctl.setFilter(filterKey ? filterKey.split('|') : []);
+  }, [ctl, ready, filterKey]);
   useEffect(() => {
     if (ready) ctl.setFocus(scene, focusId);
   }, [ctl, ready, focusId, scene]);
