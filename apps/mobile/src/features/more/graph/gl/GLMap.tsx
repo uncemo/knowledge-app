@@ -61,39 +61,42 @@ class MapController {
   constructor(live: Live, private colors: EngineColors, onReady: () => void) {
     this.live = live;
     this.onReady = onReady;
+    // Gesture callbacks are rewritten by the Reanimated Babel plugin, which drops `this`
+    // (every touch crashed with "Cannot read property 'engine' of undefined"): use a local.
+    const ctl = this;
     const pan = Gesture.Pan()
       .runOnJS(true)
       .minDistance(3)
       .averageTouches(true)
       .maxPointers(2)
-      .onStart(() => this.engine?.touch())
+      .onStart(() => ctl.engine?.touch())
       .onChange((e) => {
-        if (!this.engine) return;
-        this.pointers = e.numberOfPointers;
-        if (e.numberOfPointers >= 2) this.engine.pan(e.changeX, e.changeY);
-        else this.engine.rotate(e.changeX, e.changeY);
+        if (!ctl.engine) return;
+        ctl.pointers = e.numberOfPointers;
+        if (e.numberOfPointers >= 2) ctl.engine.pan(e.changeX, e.changeY);
+        else ctl.engine.rotate(e.changeX, e.changeY);
       })
       .onEnd((e) => {
-        if (this.pointers < 2) this.engine?.fling(e.velocityX, e.velocityY);
+        if (ctl.pointers < 2) ctl.engine?.fling(e.velocityX, e.velocityY);
       });
     const pinch = Gesture.Pinch()
       .runOnJS(true)
       .onStart(() => {
-        if (!this.engine) return;
-        this.engine.touch();
-        this.pinchStart = this.engine.cam.dist;
+        if (!ctl.engine) return;
+        ctl.engine.touch();
+        ctl.pinchStart = ctl.engine.cam.dist;
       })
       .onChange((e) => {
-        if (e.scale > 0) this.engine?.zoomTo(this.pinchStart / e.scale, e.focalX, e.focalY);
+        if (e.scale > 0) ctl.engine?.zoomTo(ctl.pinchStart / e.scale, e.focalX, e.focalY);
       });
     const tap = Gesture.Tap()
       .runOnJS(true)
       .maxDistance(10)
       .onEnd((e, success) => {
-        if (!success || !this.engine) return;
-        const s = this.live.scene;
-        const i = this.engine.hit(e.x, e.y);
-        this.live.onTapNode(i >= 0 && i < s.graph.nodes.length ? s.graph.nodes[i].id : null);
+        if (!success || !ctl.engine) return;
+        const s = ctl.live.scene;
+        const i = ctl.engine.hit(e.x, e.y);
+        ctl.live.onTapNode(i >= 0 && i < s.graph.nodes.length ? s.graph.nodes[i].id : null);
       });
     this.gesture = Gesture.Race(Gesture.Simultaneous(pan, pinch), tap);
   }
