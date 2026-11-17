@@ -472,7 +472,9 @@ export class MapEngine {
     const usedTags = new Set<string>();
     this.islands = members.map((m) => {
       const top = m.filter((i) => nodes[i].tier === 0 && !nodes[i].is_self).sort((a, b) => nodes[a].rank - nodes[b].rank);
-      top.forEach((i, k) => (this.islandRank[i] = k));
+      // The map is about people: an island's people are named first when it opens.
+      const people = top.filter((i) => nodes[i].kind === 'person');
+      [...people, ...top.filter((i) => nodes[i].kind !== 'person')].forEach((i, k) => (this.islandRank[i] = k));
       return { name: islandName(nodes, top, usedTags), members: m, top, cx: 0, cy: 0, cz: 0, r: 60 };
     });
     const c = found.count;
@@ -1272,9 +1274,11 @@ function srgb(hex: string): [number, number, number] {
 }
 
 /** Bubbles are drawn a little smaller than the room the layout keeps for them: space reads as depth. */
-function drawnRadius(n: { r: number; tier: number; is_self: boolean }) {
+function drawnRadius(n: { r: number; tier: number; is_self: boolean; kind: string }) {
   if (n.is_self) return n.r * 0.8;
-  return n.r * (n.tier === 0 ? 0.62 : 0.5);
+  if (n.tier !== 0) return n.r * 0.5;
+  // People are the biggest bubbles; companies and ideas a little smaller.
+  return n.r * (n.kind === 'person' ? 0.62 : 0.5);
 }
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -1282,15 +1286,12 @@ const now = () => (typeof performance !== 'undefined' ? performance.now() : Date
 const easeOutBack = (t: number) => 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow(t - 1, 2);
 
 /**
- * An island's name, short so many fit side by side (islands come biggest first):
- * 1. the company it is built around, if its best connected page is a company ("Kite Studio");
- * 2. else a tag most of its main pages share ("friends/school" -> "School"), if no bigger island took it;
- * 3. else a company among its three best connected pages;
- * 4. else its best connected page.
+ * An island's name, short so many fit side by side (islands come biggest first). The map is about
+ * people, so: a tag most of its main pages share ("friends/school" -> "School"), if no bigger
+ * island took it; else its best connected person; else its best connected page.
  */
 function islandName(nodes: MapScene['graph']['nodes'], top: number[], usedTags: Set<string>): string {
   if (!top.length) return '';
-  if (nodes[top[0]].kind === 'company') return nodes[top[0]].label;
   const count = new Map<string, number>();
   for (const i of top) for (const tag of new Set(nodes[i].tags)) count.set(tag, (count.get(tag) ?? 0) + 1);
   const best = [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
@@ -1301,8 +1302,8 @@ function islandName(nodes: MapScene['graph']['nodes'], top: number[], usedTags: 
     usedTags.add(word.toLowerCase());
     return word;
   }
-  const company = top.slice(0, 3).find((i) => nodes[i].kind === 'company');
-  return nodes[company ?? top[0]].label;
+  const person = top.find((i) => nodes[i].kind === 'person');
+  return nodes[person ?? top[0]].label;
 }
 
 /** "friends/school" -> "School", "acme-team" -> "Acme team". */
