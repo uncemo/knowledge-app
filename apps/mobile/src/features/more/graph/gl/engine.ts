@@ -3,7 +3,9 @@ import type { MapCamera, MapInsets, MapScene } from '../mapTypes';
 import {
   DIST_MIN,
   FOV,
+  PITCH_DEFAULT,
   PITCH_MAX,
+  PITCH_MIN,
   TURN_PER_PT,
   boundsOf,
   clamp,
@@ -13,6 +15,7 @@ import {
   lerpCamera,
   screenAxes,
 } from './orbit';
+import { islandsOf } from '../layoutEngine';
 import { rasterLabel, type LabelFont } from './rasterLabel';
 
 /**
@@ -35,19 +38,31 @@ export type EngineColors = {
   kind: (kind: string) => string;
 };
 
-export type EngineFonts = { main: LabelFont; small: LabelFont; self: LabelFont; focus: LabelFont };
+export type EngineFonts = { main: LabelFont; small: LabelFont; self: LabelFont; focus: LabelFont; island: LabelFont };
+type LabelStyleName = keyof EngineFonts;
+
+/** What a tap landed on: a page (its bubble or its name), or an island's name. */
+export type MapHit = { node: number } | { island: number } | null;
 
 const MAX_LABELS = 36;
 /** New name textures drawn per frame at most, so moving never stutters. */
 const RASTER_PER_FRAME = 6;
 const LABEL_CACHE = 220;
-const FADE_MS = 160;
+const FADE_MS = 200;
 const FLY_MS = 700;
 /** Bubbles smaller than this on screen (pt radius) get no name, unless they matter. */
 const NAME_MIN_MAIN = 2.6;
 const NAME_MIN_SMALL = 5;
-/** This many of the best connected pages are named even when small on screen. */
+/** This many of the best connected pages are named even when small on screen (outside islands). */
 const LANDMARKS = 40;
+/**
+ * Zoom levels. From far away an island shows only its name; once it is this big on screen
+ * (radius, pt) its name gives way to its pages' names, best connected first, then smaller ones
+ * as their bubbles grow, then the small things up close.
+ */
+const ISLAND_OPEN_PT = 80;
+/** In an open island, its best connected pages up to this rank within it are named at any size. */
+const ISLAND_LANDMARKS = 3;
 const DIM = 0.9;
 const LINE_OPACITY = 0.38;
 const LINE_WIDTH_PT = 0.55;
@@ -63,8 +78,11 @@ const SPIN = 0.06; // rad/s while nobody has touched the map yet
 const DECAY = 5; // fling slows by e^-DECAY per second
 
 type LabelTex = { tex: THREE.DataTexture; w: number; h: number; used: number };
+/** A group of pages with its own region of the map, and its name. Centre and radius in world units. */
+type Island = { name: string; members: number[]; top: number[]; cx: number; cy: number; cz: number; r: number };
 type Slot = {
   mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  /** A page index, or -1 - island for an island's name. */
   node: number;
   key: string;
   alpha: number;
@@ -209,10 +227,12 @@ uniform vec3 uCenter;
 uniform vec2 uSize;
 uniform float uOffset;
 uniform vec2 uRes;
+uniform float uPop;
 varying vec2 vUv;
 void main() {
   vec4 clip = projectionMatrix * viewMatrix * vec4(uCenter, 1.0);
-  vec2 px = vec2(position.x * uSize.x, (position.y - 0.5) * uSize.y - uOffset);
+  // A name grows into place as it fades in, around the point it hangs from.
+  vec2 px = vec2(position.x * uSize.x, (position.y - 0.5) * uSize.y) * uPop - vec2(0.0, uOffset);
   clip.xy += px * 2.0 / uRes * clip.w;
   gl_Position = clip;
   vUv = vec2(position.x + 0.5, 0.5 - position.y);
@@ -270,6 +290,18 @@ export class MapEngine {
   private sr = new Float32Array(0);
   private sd = new Float32Array(0);
 
+  // ---- islands, and where their centres are on screen
+  private islands: Island[] = [];
+  private islandOf: Int32Array = new Int32Array(0);
+  /** Rank of a page within its island (0 = best connected), -1 outside islands. */
+  private islandRank = new Int32Array(0);
+  private isx = new Float32Array(0);
+  private isy = new Float32Array(0);
+  private isr = new Float32Array(0);
+  private isd = new Float32Array(0);
+  /** The names on screen now (x0, y0, x1, y1, what: page index or -1 - island), for taps. */
+  private nameRects: number[] = [];
+
   // ---- names
   private readonly labelGeo = new THREE.PlaneGeometry(1, 1);
   private readonly labelTex = new Map<string, LabelTex>();
@@ -279,7 +311,7 @@ export class MapEngine {
   private frameNo = 0;
 
   // ---- camera
-  cam: MapCamera = { tx: 0, ty: 0, tz: 0, dist: 600, yaw: 0.6, pitch: 1.0 };
+  cam: MapCamera = { tx: 0, ty: 0, tz: 0, dist: 600, yaw: 0.6, pitch: PITCH_DEFAULT };
   private fly: { from: MapCamera; to: MapCamera; start: number; ms: number } | null = null;
   private vel = { yaw: 0, pitch: 0 };
   /** False until the owner touches the map: the map turns slowly and keeps fitted while settling. */
@@ -399,9 +431,61 @@ export class MapEngine {
     this.bubbles.frustumCulled = false;
     this.bubbles.renderOrder = 2; // over the lines (which do not write depth)
     this.scene3.add(this.bubbles);
+    this.findIslands();
     this.place();
     this.paint();
     this.buildLines();
+  }
+
+  /** The islands of this graph and their names (once per new graph). */
+  private findIslands() {
+    const s = this.data!;
+    const nodes = s.graph.nodes;
+    const n = nodes.length;
+    let found: { of: Int32Array; count: number };
+    try {
+      found = islandsOf(s.graph);
+    } catch {
+      found = { of: new Int32Array(n).fill(-1), count: 0 };
+    }
+    this.islandOf = found.of;
+    this.islandRank = new Int32Array(n).fill(-1);
+    const members: number[][] = Array.from({ length: found.count }, () => []);
+    for (let i = 0; i < n; i++) if (found.of[i] >= 0) members[found.of[i]].push(i);
+    this.islands = members.map((m) => {
+      const top = m.filter((i) => nodes[i].tier === 0 && !nodes[i].is_self).sort((a, b) => nodes[a].rank - nodes[b].rank);
+      top.forEach((i, k) => (this.islandRank[i] = k));
+      return { name: islandName(nodes, top), members: m, top, cx: 0, cy: 0, cz: 0, r: 60 };
+    });
+    const c = found.count;
+    this.isx = new Float32Array(c);
+    this.isy = new Float32Array(c);
+    this.isr = new Float32Array(c);
+    this.isd = new Float32Array(c);
+  }
+
+  /** Island centres (from their main pages) and radii, after the pages moved. */
+  private placeIslands() {
+    const s = this.data!;
+    for (const isl of this.islands) {
+      const pts = isl.top.length ? isl.top : isl.members;
+      let cx = 0;
+      let cy = 0;
+      let cz = 0;
+      for (const i of pts) {
+        cx += s.x[i];
+        cy += s.y[i];
+        cz += s.z[i];
+      }
+      cx /= pts.length;
+      cy /= pts.length;
+      cz /= pts.length;
+      const d = isl.members.map((i) => Math.hypot(s.x[i] - cx, s.y[i] - cy, s.z[i] - cz)).sort((a, b) => a - b);
+      isl.cx = cx;
+      isl.cy = cy;
+      isl.cz = cz;
+      isl.r = Math.max(40, d[Math.floor(d.length * 0.85)] ?? 40);
+    }
   }
 
   /** Bubble positions and sizes. */
@@ -421,6 +505,7 @@ export class MapEngine {
     }
     pos.needsUpdate = true;
     rad.needsUpdate = true;
+    this.placeIslands();
   }
 
   /** Bubble colours: the focused page and its neighbours in full, the rest faded when focused. */
@@ -556,7 +641,8 @@ export class MapEngine {
     return Math.max(100, this.h - this.insets.top - this.insets.bottom);
   }
 
-  fitCamera(): MapCamera {
+  /** The whole map in the clear area, at the default tilt unless `keepTilt`. */
+  fitCamera(keepTilt = false): MapCamera {
     const b = this.bounds();
     // The map is wide and flat: fit its width, and its depth as seen at this tilt.
     const s = this.data;
@@ -574,7 +660,7 @@ export class MapEngine {
       rh = Math.max(60, p(xs) + 20);
       rv = Math.max(30, p(ys) + 20);
     }
-    const pitch = this.cam.pitch;
+    const pitch = keepTilt ? this.cam.pitch : PITCH_DEFAULT;
     const halfH = rh * Math.abs(Math.sin(pitch)) + rv * Math.cos(pitch);
     const vt = Math.tan(((FOV / 2) * Math.PI) / 180);
     const clearH = this.clearHeight();
@@ -586,11 +672,11 @@ export class MapEngine {
   }
 
   private maxDist() {
-    return this.fitCamera().dist * 2.5;
+    return this.fitCamera(true).dist * 2.5;
   }
 
   setCamera(c: MapCamera) {
-    this.cam = { ...c, pitch: clamp(c.pitch, -PITCH_MAX, PITCH_MAX), dist: Math.max(DIST_MIN, c.dist) };
+    this.cam = { ...c, pitch: clamp(c.pitch, PITCH_MIN, PITCH_MAX), dist: Math.max(DIST_MIN, c.dist) };
     this.fly = null;
     this.dirty = true;
   }
@@ -629,7 +715,7 @@ export class MapEngine {
 
   rotate(dxPt: number, dyPt: number) {
     this.cam.yaw -= dxPt * TURN_PER_PT;
-    this.cam.pitch = clamp(this.cam.pitch + dyPt * TURN_PER_PT, -PITCH_MAX, PITCH_MAX);
+    this.cam.pitch = clamp(this.cam.pitch + dyPt * TURN_PER_PT, PITCH_MIN, PITCH_MAX);
     this.moved();
   }
 
@@ -707,7 +793,7 @@ export class MapEngine {
       busy = true;
     } else if (Math.abs(this.vel.yaw) > 0.002 || Math.abs(this.vel.pitch) > 0.002) {
       this.cam.yaw += this.vel.yaw * dt;
-      this.cam.pitch = clamp(this.cam.pitch + this.vel.pitch * dt, -PITCH_MAX, PITCH_MAX);
+      this.cam.pitch = clamp(this.cam.pitch + this.vel.pitch * dt, PITCH_MIN, PITCH_MAX);
       const f = Math.exp(-DECAY * dt);
       this.vel.yaw *= f;
       this.vel.pitch *= f;
@@ -789,18 +875,43 @@ export class MapEngine {
       this.sr[i] = (drawnRadius(nodes[i]) * (i === this.focus ? 1.35 : 1) * f) / w;
       this.sd[i] = w;
     }
+    for (let g = 0; g < this.islands.length; g++) {
+      const isl = this.islands[g];
+      const w = e[3] * isl.cx + e[7] * isl.cy + e[11] * isl.cz + e[15];
+      if (w <= 0.5) {
+        this.isd[g] = -1;
+        continue;
+      }
+      this.isx[g] = (((e[0] * isl.cx + e[4] * isl.cy + e[8] * isl.cz + e[12]) / w + 1) / 2) * this.w;
+      this.isy[g] = ((1 - (e[1] * isl.cx + e[5] * isl.cy + e[9] * isl.cz + e[13]) / w) / 2) * this.h;
+      this.isr[g] = (isl.r * f) / w;
+      this.isd[g] = w;
+    }
+  }
+
+  /** Is island `g` close enough that its pages are named instead of it? */
+  private isOpen(g: number) {
+    return this.isd[g] < 0 || this.isr[g] >= ISLAND_OPEN_PT;
+  }
+
+  /** A camera that shows island `g` filling the screen, so its pages' names come out. */
+  cameraForIsland(g: number): MapCamera | null {
+    const isl = this.islands[g];
+    if (!isl) return null;
+    const dist = clamp(fitDistance(isl.r * 1.6, this.w / this.clearHeight()), DIST_MIN * 3, this.maxDist());
+    return { tx: isl.cx, ty: isl.cy, tz: isl.cz, dist, yaw: this.cam.yaw, pitch: this.cam.pitch };
   }
 
   // ------------------------------------------------------------------ names
 
-  private styleOf(i: number): 'focus' | 'self' | 'main' | 'small' {
+  private styleOf(i: number): LabelStyleName {
     const node = this.data!.graph.nodes[i];
     if (i === this.focus) return 'focus';
     if (node.is_self) return 'self';
     return node.tier === 0 ? 'main' : 'small';
   }
 
-  private texFor(i: number, key: string, budget: { left: number }): LabelTex | null {
+  private texFor(text: string, key: string, style: LabelStyleName, budget: { left: number }): LabelTex | null {
     const hit = this.labelTex.get(key);
     if (hit) {
       hit.used = this.frameNo;
@@ -808,11 +919,9 @@ export class MapEngine {
     }
     if (!this.fonts || budget.left <= 0 || this.unnamed.has(key)) return null;
     budget.left--;
-    const style = key.slice(key.lastIndexOf('|') + 1) as 'focus' | 'self' | 'main' | 'small';
-    const node = this.data!.graph.nodes[i];
-    const px = rasterLabel(node.label, {
+    const px = rasterLabel(text, {
       font: this.fonts[style],
-      color: style === 'small' ? this.colors.muted : this.colors.text,
+      color: style === 'small' || style === 'island' ? this.colors.muted : this.colors.text,
       halo: this.colors.bg,
     });
     if (!px) {
@@ -863,6 +972,7 @@ export class MapEngine {
         uOffset: { value: 0 },
         uRes: { value: new THREE.Vector2(1, 1) },
         uAlpha: { value: 0 },
+        uPop: { value: 1 },
       },
       transparent: true,
       depthWrite: false,
@@ -875,7 +985,11 @@ export class MapEngine {
     return { mesh, node: -1, key: '', alpha: 0, want: false };
   }
 
-  /** Choose the names to show, give them textures, fade them in and out. True while fading. */
+  /**
+   * Choose the names to show, give them textures, fade and pop them in and out. True while
+   * fading. Far away: island names; closer: an island's pages, best connected first; up close:
+   * every page big enough on screen, small things included.
+   */
   private updateLabels(dt: number): boolean {
     const s = this.data;
     if (!s) return false;
@@ -885,43 +999,55 @@ export class MapEngine {
     const H = this.h;
     const top = this.insets.top;
     const bottom = H - this.insets.bottom;
+    const onScreen = (x: number, y: number) => x >= -40 && x <= W + 40 && y >= top - 10 && y <= bottom + 10;
 
-    // Candidates: on screen, big enough there, or ones that matter (focus, its neighbours, You).
+    // Candidates (a page index, or -1 - island) and their scores; the best are placed first.
     const cand: number[] = [];
-    const score = new Float32Array(n);
+    const score = new Map<number, number>();
+    const add = (k: number, sc: number) => {
+      cand.push(k);
+      score.set(k, sc);
+    };
+    if (this.focus < 0) {
+      for (let g = 0; g < this.islands.length; g++) {
+        if (this.isd[g] < 0 || this.isOpen(g) || !this.islands[g].name) continue;
+        if (!onScreen(this.isx[g], this.isy[g])) continue;
+        add(-1 - g, 5e6 + this.islands[g].members.length);
+      }
+    }
     for (let i = 0; i < n; i++) {
       if (this.sd[i] < 0) continue;
-      const x = this.sx[i];
-      const y = this.sy[i];
-      if (x < -40 || x > W + 40 || y < top - 10 || y > bottom + 10) continue;
+      if (!onScreen(this.sx[i], this.sy[i])) continue;
       const r = this.sr[i];
       const node = nodes[i];
-      let sc: number;
-      if (i === this.focus) sc = 1e9;
-      else if (this.neighbours.has(i)) sc = 1e8 + r;
-      else if (node.is_self) sc = 1e7;
+      if (i === this.focus) add(i, 1e9);
+      else if (this.neighbours.has(i)) add(i, 1e8 + r);
+      else if (node.is_self) add(i, 1e7);
       else {
         if (this.focus >= 0) continue; // while focused, only the focus and its neighbours are named
-        // Landmarks (the best connected pages) are named at any size, like cities on a map.
-        const landmark = node.tier === 0 && node.rank < LANDMARKS;
-        if (!landmark && r < (node.tier === 0 ? NAME_MIN_MAIN : NAME_MIN_SMALL)) continue;
-        sc = r * (node.tier === 0 ? 2.5 : 1) + node.degree * 0.02 + (landmark ? (LANDMARKS - node.rank) * 0.15 : 0);
+        const g = this.islandOf[i] ?? -1;
+        const big = r >= (node.tier === 0 ? NAME_MIN_MAIN : NAME_MIN_SMALL);
+        let landmark: boolean;
+        if (g >= 0) {
+          // A closed island shows only its own name; an open one its best pages, then the rest as they grow.
+          if (!this.isOpen(g)) continue;
+          landmark = this.islandRank[i] >= 0 && this.islandRank[i] < ISLAND_LANDMARKS;
+        } else landmark = node.tier === 0 && node.rank < LANDMARKS;
+        if (!landmark && !big) continue;
+        add(i, r * (node.tier === 0 ? 2.5 : 1) + node.degree * 0.02 + (landmark ? 50 - Math.min(node.rank, 40) : 0));
       }
-      score[i] = sc;
-      cand.push(i);
     }
-    cand.sort((a, b) => score[b] - score[a]);
+    cand.sort((a, b) => score.get(b)! - score.get(a)!);
 
-    // Place names greedily below their bubble; skip any that would overlap one already placed.
+    // Place names greedily (pages: below their bubble; islands: centred); skip any that would overlap.
     const placed: number[] = [];
     const rects: number[] = [];
     const budget = { left: RASTER_PER_FRAME };
     let wantMore = false;
     for (let c = 0; c < cand.length && placed.length < MAX_LABELS; c++) {
       if (c > 400) break;
-      const i = cand[c];
-      const key = `${nodes[i].id}|${this.styleOf(i)}`;
-      const tex = this.texFor(i, key, budget);
+      const k = cand[c];
+      const tex = this.texOf(k, budget);
       if (!tex) {
         // Out of this frame's drawing budget: come back next frame. (A name that failed to draw is skipped.)
         if (this.fonts && budget.left <= 0) wantMore = true;
@@ -929,23 +1055,31 @@ export class MapEngine {
       }
       const wPt = tex.w / this.pr;
       const hPt = tex.h / this.pr;
-      const x0 = this.sx[i] - wPt / 2;
-      const y0 = this.sy[i] + this.sr[i] - 2;
+      let x0: number;
+      let y0: number;
+      if (k >= 0) {
+        x0 = this.sx[k] - wPt / 2;
+        y0 = this.sy[k] + this.sr[k] - 2;
+      } else {
+        x0 = this.isx[-1 - k] - wPt / 2;
+        y0 = this.isy[-1 - k] - hPt / 2;
+      }
       let clash = false;
-      for (let k = 0; k < rects.length; k += 4) {
-        if (x0 < rects[k + 2] && x0 + wPt > rects[k] && y0 < rects[k + 3] && y0 + hPt > rects[k + 1]) {
+      for (let q = 0; q < rects.length; q += 5) {
+        if (x0 < rects[q + 2] && x0 + wPt > rects[q] && y0 < rects[q + 3] && y0 + hPt > rects[q + 1]) {
           clash = true;
           break;
         }
       }
       if (clash) continue;
-      rects.push(x0, y0, x0 + wPt, y0 + hPt);
-      placed.push(i);
+      rects.push(x0, y0, x0 + wPt, y0 + hPt, k);
+      placed.push(k);
     }
+    this.nameRects = rects;
 
     // Match the chosen names to slots: keep a slot showing the same name, fade the rest out.
     const want = new Map<string, number>();
-    for (const i of placed) want.set(`${nodes[i].id}|${this.styleOf(i)}`, i);
+    for (const k of placed) want.set(this.keyOf(k), k);
     for (const slot of this.slots) {
       slot.want = want.has(slot.key);
       if (slot.want) {
@@ -953,14 +1087,14 @@ export class MapEngine {
         want.delete(slot.key);
       }
     }
-    for (const [key, i] of want) {
+    for (const [key, k] of want) {
       let slot = this.slots.find((sl) => !sl.want && sl.alpha <= 0.001);
       if (!slot) {
         slot = this.newSlot();
         this.slots.push(slot);
       }
       slot.key = key;
-      slot.node = i;
+      slot.node = k;
       slot.want = true;
       slot.alpha = 0;
     }
@@ -972,29 +1106,66 @@ export class MapEngine {
       slot.alpha = clamp(slot.alpha + (slot.want ? step : -step), 0, 1);
       if (slot.alpha > 0 && slot.alpha < 1) fading = true;
       const tex = slot.key ? this.labelTex.get(slot.key) : undefined;
-      const visible = slot.alpha > 0.001 && !!tex && slot.node >= 0 && slot.node < n && this.sd[slot.node] > 0;
+      const k = slot.node;
+      const there = k >= 0 ? k < n && this.sd[k] > 0 : -1 - k < this.islands.length && this.isd[-1 - k] > 0;
+      const visible = slot.alpha > 0.001 && !!tex && there;
       slot.mesh.visible = visible;
       if (!visible || !tex) continue;
       tex.used = this.frameNo;
-      const i = slot.node;
       const u = slot.mesh.material.uniforms;
       u.uMap.value = tex.tex;
-      (u.uCenter.value as THREE.Vector3).set(s.x[i], s.y[i], s.z[i]);
+      if (k >= 0) {
+        (u.uCenter.value as THREE.Vector3).set(s.x[k], s.y[k], s.z[k]);
+        u.uOffset.value = (this.sr[k] - 2) * this.pr;
+      } else {
+        const isl = this.islands[-1 - k];
+        (u.uCenter.value as THREE.Vector3).set(isl.cx, isl.cy, isl.cz);
+        u.uOffset.value = -tex.h / 2;
+      }
       (u.uSize.value as THREE.Vector2).set(tex.w, tex.h);
-      u.uOffset.value = (this.sr[i] - 2) * this.pr;
       (u.uRes.value as THREE.Vector2).copy(res);
       u.uAlpha.value = slot.alpha;
+      // Coming in: grow from 70% with a small overshoot. Going out: shrink a little.
+      u.uPop.value = slot.want ? 0.7 + 0.3 * easeOutBack(slot.alpha) : 0.9 + 0.1 * slot.alpha;
     }
     if (wantMore) this.dirty = true;
     return fading || wantMore;
   }
 
+  private keyOf(k: number) {
+    if (k >= 0) return `${this.data!.graph.nodes[k].id}|${this.styleOf(k)}`;
+    return `island:${this.signature}:${-1 - k}|island`;
+  }
+
+  private texOf(k: number, budget: { left: number }) {
+    if (k >= 0) return this.texFor(this.data!.graph.nodes[k].label, this.keyOf(k), this.styleOf(k), budget);
+    return this.texFor(this.islands[-1 - k].name, this.keyOf(k), 'island', budget);
+  }
+
   // ------------------------------------------------------------------ taps
 
   /** The page under (x, y) in points: the nearest one in front whose bubble (plus a margin) is there. */
-  hit(xPt: number, yPt: number): number {
+  /** What is under (x, y) in points: a name first (islands, then pages), else the nearest bubble in front. */
+  hit(xPt: number, yPt: number): MapHit {
     const s = this.data;
-    if (!s) return -1;
+    if (!s) return null;
+    const r = this.nameRects;
+    const pad = 4;
+    for (const islands of [true, false]) {
+      for (let q = 0; q < r.length; q += 5) {
+        const k = r[q + 4];
+        if (k < 0 !== islands) continue;
+        if (xPt >= r[q] - pad && xPt <= r[q + 2] + pad && yPt >= r[q + 1] - pad && yPt <= r[q + 3] + pad) {
+          return k >= 0 ? { node: k } : { island: -1 - k };
+        }
+      }
+    }
+    const i = this.hitBubble(xPt, yPt);
+    return i >= 0 ? { node: i } : null;
+  }
+
+  private hitBubble(xPt: number, yPt: number): number {
+    const s = this.data!;
     // Where everything is right now, not as of the last frame drawn.
     this.syncCamera();
     this.project();
@@ -1052,3 +1223,15 @@ function drawnRadius(n: { r: number; tier: number; is_self: boolean }) {
 }
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+const easeOutBack = (t: number) => 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow(t - 1, 2);
+
+/**
+ * An island's name, short so many fit side by side: the company it centres on if one of its
+ * three best connected pages is a company ("Kite Studio"), else its best connected page.
+ */
+function islandName(nodes: MapScene['graph']['nodes'], top: number[]): string {
+  if (!top.length) return '';
+  const company = top.slice(0, 3).find((i) => nodes[i].kind === 'company');
+  return nodes[company ?? top[0]].label;
+}

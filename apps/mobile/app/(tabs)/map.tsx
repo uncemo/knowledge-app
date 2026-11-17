@@ -7,6 +7,7 @@ import { fullName, peekCounts } from '@/src/features/more/graph/focus';
 import { placeGraph } from '@/src/features/more/graph/layoutEngine';
 import { readCamera, readSnapshot, saveCamera, saveSnapshotSoon, type CachedMap } from '@/src/features/more/graph/mapCache';
 import { MapCanvas } from '@/src/features/more/graph/MapCanvas';
+import { MapKey } from '@/src/features/more/graph/MapKey';
 import type { CameraRequest, MapCamera, MapNode, MapScene } from '@/src/features/more/graph/mapTypes';
 import { NodeCard } from '@/src/features/more/graph/NodeCard';
 import { PeekCard } from '@/src/features/more/graph/PeekCard';
@@ -125,6 +126,7 @@ export default function MapScreen() {
   // ---- overlays measure themselves so the map keeps clear of them
   const [barH, setBarH] = useState(0);
   const [peekH, setPeekH] = useState(0);
+  const [keyH, setKeyH] = useState(0);
   const barBottom = barH || safe.top + 60;
 
   // ---- what to show
@@ -202,7 +204,7 @@ export default function MapScreen() {
           camera={cameraReq}
           initialCamera={boot?.camera ?? null}
           onCameraIdle={saveCamera}
-          insets={{ top: barBottom + 8, bottom: focusNode ? (peekH || PEEK_GUESS) + 24 : 16 }}
+          insets={{ top: barBottom + 8, bottom: focusNode ? (peekH || PEEK_GUESS) + 24 : keyH + 24 }}
           reduceMotion={reduceMotion}
           accessibilityLabel={`Map of ${formatCount(scene.graph.nodes.length)} pages. Use Find a page to go to one.`}
         />
@@ -250,6 +252,12 @@ export default function MapScreen() {
           {refreshing ? (
             <View style={[styles.refreshing, { top: barBottom + t.spacing.sm, right: t.spacing.gutter }]} pointerEvents="none">
               <ActivityIndicator size="small" color={t.colors.textFaint} accessibilityLabel="Updating the map" />
+            </View>
+          ) : null}
+
+          {!focusNode && graph && !searching ? (
+            <View style={[styles.key, { left: t.spacing.gutter, right: t.spacing.gutter }]} pointerEvents="box-none">
+              <MapKey graph={graph} onLayout={(e) => setKeyH(Math.round(e.nativeEvent.layout.height))} />
             </View>
           ) : null}
 
@@ -356,6 +364,7 @@ const styles = StyleSheet.create({
   },
   pillAction: { minHeight: 44, marginVertical: -12, paddingHorizontal: 4, justifyContent: 'center' },
   refreshing: { position: 'absolute' },
+  key: { position: 'absolute', bottom: 12, alignItems: 'flex-start' },
   peek: { position: 'absolute', left: 12, right: 12, bottom: 12, alignItems: 'center' },
   results: { position: 'absolute', left: 0, right: 0, bottom: 0, alignItems: 'center' },
   resultCard: { flexGrow: 0, width: '100%', borderWidth: StyleSheet.hairlineWidth },

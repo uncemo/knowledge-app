@@ -149,22 +149,10 @@ export function placeGraph(graph: MapGraph, prev: PrevLayout | null, onProgress?
   return { promise, cancel };
 }
 
-function run(
-  graph: MapGraph,
-  prev: PrevLayout | null,
-  onProgress: ((p: Placement) => void) | undefined,
-  isCancelled: () => boolean,
-  resolve: (p: Placement) => void,
-  fail: (err: unknown) => void,
-) {
+/** Roles (0 core, 1 leaf, 2 no lines): a leaf is a small thing with exactly one line, to a page that is not itself such a leaf. */
+function rolesOf(graph: MapGraph) {
   const { nodes, edges, adj } = graph;
   const n = nodes.length;
-  const x = new Float32Array(n);
-  const y = new Float32Array(n);
-  const z = new Float32Array(n);
-  const known = new Uint8Array(n);
-
-  // ---- roles (0 core, 1 leaf, 2 no lines): leaf = small thing with exactly one line, to a page that is not itself such a leaf.
   const anchor = new Int32Array(n).fill(-1);
   const role = new Uint8Array(n);
   const otherEnd = (i: number, ei: number) => (edges[ei].s === i ? edges[ei].t : edges[ei].s);
@@ -176,6 +164,49 @@ function run(
       anchor[i] = otherEnd(i, adj[i][0]);
     } else role[i] = 0;
   }
+  return { role, anchor };
+}
+
+const isHub = (graph: MapGraph) => (i: number) => graph.nodes[i].is_self || graph.nodes[i].is_agent;
+
+/**
+ * The islands the first layout gives their own region: a group per page (-1: none), numbered
+ * biggest first. Small things that hang on one page go with it. Same groups as the layout's.
+ */
+export function islandsOf(graph: MapGraph): { of: Int32Array; count: number } {
+  const n = graph.nodes.length;
+  const { role, anchor } = rolesOf(graph);
+  const core: number[] = [];
+  for (let i = 0; i < n; i++) if (role[i] === 0) core.push(i);
+  const group = findGroups(graph, core, isHub(graph));
+  const sizes = new Map<number, number>();
+  for (const i of core) if (group[i] >= 0) sizes.set(group[i], (sizes.get(group[i]) ?? 0) + 1);
+  const big = [...sizes.entries()].filter(([, c]) => c >= GROUP_MIN).sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+  const renum = new Map(big.map(([g], k) => [g, k]));
+  const of = new Int32Array(n).fill(-1);
+  for (let i = 0; i < n; i++) {
+    const g = role[i] === 1 ? group[anchor[i]] : group[i];
+    of[i] = renum.get(g) ?? -1;
+  }
+  return { of, count: big.length };
+}
+
+function run(
+  graph: MapGraph,
+  prev: PrevLayout | null,
+  onProgress: ((p: Placement) => void) | undefined,
+  isCancelled: () => boolean,
+  resolve: (p: Placement) => void,
+  fail: (err: unknown) => void,
+) {
+  const { nodes, edges } = graph;
+  const n = nodes.length;
+  const x = new Float32Array(n);
+  const y = new Float32Array(n);
+  const z = new Float32Array(n);
+  const known = new Uint8Array(n);
+
+  const { role, anchor } = rolesOf(graph);
 
   // ---- what is already placed
   if (prev) {
@@ -244,7 +275,7 @@ function run(
     if (settled && !firstRun) for (let i = 0; i < n; i++) if (!known[i]) fresh.add(i);
     return { x, y, z, fresh: settled ? fresh : new Set(), loose };
   };
-  const hub = (i: number) => nodes[i].is_self || nodes[i].is_agent;
+  const hub = isHub(graph);
 
   const coreNew = core.filter((i) => !known[i]);
   if (coreNew.length === 0) {

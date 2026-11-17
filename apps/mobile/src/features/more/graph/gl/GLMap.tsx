@@ -34,6 +34,7 @@ type Live = {
   onCameraIdle?: (c: MapCamera) => void;
   focused: boolean;
   scene: MapScene;
+  reduceMotion: boolean;
 };
 
 /**
@@ -95,7 +96,17 @@ class MapController {
       .onEnd((e, success) => {
         if (!success || !ctl.engine) return;
         const s = ctl.live.scene;
-        const i = ctl.engine.hit(e.x, e.y);
+        const h = ctl.engine.hit(e.x, e.y);
+        if (h && 'island' in h) {
+          // An island's name: fly in until its pages are named.
+          const to = ctl.engine.cameraForIsland(h.island);
+          if (to) {
+            ctl.engine.touch();
+            ctl.engine.flyTo(to, ctl.live.reduceMotion);
+          }
+          return;
+        }
+        const i = h ? h.node : -1;
         ctl.live.onTapNode(i >= 0 && i < s.graph.nodes.length ? s.graph.nodes[i].id : null);
       });
     this.gesture = Gesture.Race(Gesture.Simultaneous(pan, pinch), tap);
@@ -268,10 +279,10 @@ export default function GLMap({
     }),
     [t],
   );
-  const [ctl] = useState(() => new MapController({ onTapNode, onCameraIdle, focused, scene }, colors, () => setReady(true)));
+  const [ctl] = useState(() => new MapController({ onTapNode, onCameraIdle, focused, scene, reduceMotion }, colors, () => setReady(true)));
 
   useEffect(() => {
-    ctl.setLive({ onTapNode, onCameraIdle, focused, scene });
+    ctl.setLive({ onTapNode, onCameraIdle, focused, scene, reduceMotion });
   });
   useEffect(() => () => ctl.dispose(), [ctl]);
   useEffect(() => {

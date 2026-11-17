@@ -3,6 +3,10 @@ import type { MapCamera } from '../mapTypes';
 /** Vertical field of view, degrees. */
 export const FOV = 50;
 export const PITCH_MAX = 1.45;
+/** The map is a landscape: never look at it edge-on or from below. */
+export const PITCH_MIN = 0.35;
+/** The tilt the map opens at and returns to when fitted. */
+export const PITCH_DEFAULT = 1.0;
 export const DIST_MIN = 40;
 /** Turn per point dragged, radians. */
 export const TURN_PER_PT = 0.006;

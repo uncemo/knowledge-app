@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { PixelRatio } from 'react-native';
 import type { EngineFonts } from './engine';
 
-export const NAME_PT = { main: 13, small: 11, self: 14, focus: 15 };
+export const NAME_PT = { main: 13, small: 11, self: 14, focus: 15, island: 15 };
 
 const STACK = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
@@ -19,6 +19,7 @@ export function useLabelFonts(): EngineFonts | null {
         small: f(500, NAME_PT.small),
         self: f(700, NAME_PT.self),
         focus: f(700, NAME_PT.focus),
+        island: f(700, NAME_PT.island),
       } as unknown as EngineFonts);
     const ready = typeof document !== 'undefined' ? document.fonts?.ready : undefined;
     if (ready) void ready.then(make);

@@ -25,6 +25,14 @@ stable placement still work as described).
   be lost, so the engine rebuilds at 0.4 s and 1.5 s and keeps drawing for 1 s after start,
   resize and refocus; a new `onContextCreate` gets the old engine's scene and camera; MSAA only
   on real devices (5× slower on the Simulator); `getParameter(FRAMEBUFFER_BINDING)` throws.
+- **Zoom levels** (2026-11-17): the renderer finds the layout's islands again (`islandsOf`,
+  same Louvain groups) and names each one (its company if one is among its three best connected
+  pages, else its best connected page). An island smaller than `ISLAND_OPEN_PT` (80 pt radius)
+  on screen shows only its name; bigger, its 3 best pages are named, then any page whose bubble
+  is big enough, small things up close. Names pop in (grow from 70% with a slight overshoot).
+  Tapping a name selects its page; tapping an island's name flies in until it opens. Tilt is kept
+  between `PITCH_MIN` (0.35) and `PITCH_MAX`; Fit returns to `PITCH_DEFAULT`. A colour key
+  (`MapKey.tsx`) sits bottom left: the main kinds, and every kind with counts when opened.
 - **Simulator speed** (measured 2026-11-17, big demo): with nothing drawn a frame costs ~4 ms;
   bubbles ~3 ms; names ~1.5 ms; the ~8,600 line strips ~30 ms. It is per triangle, not per pixel:
   drawing at 1× and stretching (18 ms floor), 1 px lines and 16-bit indices barely helped, and
