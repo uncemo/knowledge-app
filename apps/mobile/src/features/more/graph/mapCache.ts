@@ -17,7 +17,7 @@ const CAMERA_KEY = 'map.camera.v4';
 const SAVE_DELAY_MS = 1000;
 
 /** Flags per page: 1 main, 2 the owner, 4 the assistant. */
-type SnapNode = [id: string, name: string, type: string, flags: number, holder: OpinionHolder | null];
+type SnapNode = [id: string, name: string, type: string, flags: number, holder: OpinionHolder | null, tags?: string[]];
 /** s / t are indexes into `nodes`. */
 type SnapEdge = [id: string, s: number, t: number, relation: string];
 
@@ -71,7 +71,8 @@ function fromSnapshot(s: Snapshot): CachedMap | null {
     }
     const flags = Number(row[3]) | 0;
     const holder = row[4] === 'self' || row[4] === 'agent' ? row[4] : null;
-    nodes.push({ id: row[0], name: row[1], type: row[2], main: !!(flags & 1), is_self: !!(flags & 2), is_agent: !!(flags & 4), holder });
+    const tags = Array.isArray(row[5]) ? row[5].filter((x): x is string => typeof x === 'string') : [];
+    nodes.push({ id: row[0], name: row[1], type: row[2], main: !!(flags & 1), is_self: !!(flags & 2), is_agent: !!(flags & 4), holder, tags });
     const px = Number(s.x[i]);
     const py = Number(s.y[i]);
     const pz = Number(s.z[i]);
@@ -111,7 +112,7 @@ function toSnapshot(map: CachedMap): Snapshot {
   return {
     v: 3,
     savedAt: new Date().toISOString(),
-    nodes: graph.nodes.map((n) => [n.id, n.name, n.type, (n.main ? 1 : 0) | (n.is_self ? 2 : 0) | (n.is_agent ? 4 : 0), n.holder]),
+    nodes: graph.nodes.map((n) => [n.id, n.name, n.type, (n.main ? 1 : 0) | (n.is_self ? 2 : 0) | (n.is_agent ? 4 : 0), n.holder, [...n.tags]]),
     edges: graph.edges.map((e) => [e.id, e.s, e.t, e.relation]),
     x: Array.from(map.x, round),
     y: Array.from(map.y, round),

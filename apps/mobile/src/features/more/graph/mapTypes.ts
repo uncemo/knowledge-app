@@ -43,6 +43,8 @@ export type MapNode = {
   is_agent: boolean;
   /** Opinions: whose it is. */
   holder: OpinionHolder | null;
+  /** Its tags, as the server sends them ("friends/school"). */
+  tags: readonly string[];
   /** Lines on this map (days left out). */
   degree: number;
   tier: MapTier;

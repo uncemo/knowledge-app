@@ -18,6 +18,8 @@ export type RawNode = {
   is_self: boolean;
   is_agent: boolean;
   holder: OpinionHolder | null;
+  /** Its tags ("friends/school"); islands are named after one their pages share. */
+  tags: readonly string[];
 };
 
 /** One line by page ids. */
@@ -48,6 +50,7 @@ export function rawFromGraphOut(out: GraphOut): { nodes: RawNode[]; edges: RawEd
       is_self: n.is_self,
       is_agent: !!n.is_agent || n.type === 'agent',
       holder: n.holder ?? null,
+      tags: n.tags ?? [],
     })),
     edges: out.edges.map((e) => ({ id: e.id, source: e.source, target: e.target, relation: e.relation })),
   };
@@ -75,6 +78,7 @@ export function buildGraph(rawNodes: readonly RawNode[], rawEdges: readonly RawE
       is_self: n.is_self,
       is_agent: n.is_agent,
       holder: n.holder,
+      tags: n.tags,
       degree: 0,
       tier,
       r: 0,
@@ -154,6 +158,7 @@ export function sameGraph(a: MapGraph, b: MapGraph): boolean {
     const B = b.nodes[i];
     if (A.id !== B.id || A.name !== B.name || A.type !== B.type || A.main !== B.main) return false;
     if (A.is_self !== B.is_self || A.is_agent !== B.is_agent || A.holder !== B.holder) return false;
+    if (A.tags.join('\n') !== B.tags.join('\n')) return false;
   }
   for (let i = 0; i < a.edges.length; i++) {
     const A = a.edges[i];
