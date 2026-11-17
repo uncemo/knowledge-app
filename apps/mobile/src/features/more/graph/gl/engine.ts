@@ -70,6 +70,9 @@ const LANDMARKS = 40;
  * as their bubbles grow, then the small things up close.
  */
 const ISLAND_OPEN_PT = 80;
+/** Island names on screen at once: this many with the whole map in view, up to ISLAND_NAMES_MAX zoomed in (biggest first). */
+const ISLAND_NAMES = 10;
+const ISLAND_NAMES_MAX = 20;
 /** In an open island, its best connected pages up to this rank within it are named at any size. */
 const ISLAND_LANDMARKS = 3;
 const DIM = 0.9;
@@ -412,6 +415,7 @@ export class MapEngine {
     const sameGraph = this.data?.graph === s.graph || this.signature === s.graph.signature;
     const prevGraph = this.data?.graph;
     this.data = s;
+    this.sceneNo++;
     const n = s.graph.nodes.length;
     const newData = prevGraph !== s.graph;
     if (!sameGraph || !this.bubbles) {
@@ -733,6 +737,16 @@ export class MapEngine {
     // The near edge comes closer than the centre: step back by part of the depth.
     const dist = Math.max(byWidth, byHeight) * 1.08 + rh * Math.cos(pitch) * 0.35;
     return { tx: b.cx, ty: b.cy, tz: b.cz, dist, yaw: this.cam.yaw, pitch };
+  }
+
+  /** Distance at which the whole map fits, remembered per graph and size (the fit is not cheap). */
+  private fitCache = { key: '', dist: 1 };
+  /** Counts scenes handed over (positions may change with each). */
+  private sceneNo = 0;
+  private fitDist() {
+    const key = `${this.sceneNo}|${this.w}|${this.h}|${this.insets.top}|${this.insets.bottom}`;
+    if (this.fitCache.key !== key) this.fitCache = { key, dist: this.fitCamera().dist };
+    return this.fitCache.dist;
   }
 
   private maxDist() {
@@ -1108,10 +1122,15 @@ export class MapEngine {
     const placed: number[] = [];
     const rects: number[] = [];
     const budget = { left: RASTER_PER_FRAME };
+    // 10 island names with the whole map in view, more (up to 20) as you zoom in to twice as close.
+    const zoomIn = clamp(this.fitDist() / this.cam.dist - 1, 0, 1);
+    const islandCap = Math.round(ISLAND_NAMES + (ISLAND_NAMES_MAX - ISLAND_NAMES) * zoomIn);
+    let islandsNamed = 0;
     let wantMore = false;
     for (let c = 0; c < cand.length && placed.length < MAX_LABELS; c++) {
       if (c > 400) break;
       const k = cand[c];
+      if (k < 0 && islandsNamed >= islandCap) continue;
       const tex = this.texOf(k, budget);
       if (!tex) {
         // Out of this frame's drawing budget: come back next frame. (A name that failed to draw is skipped.)
@@ -1139,6 +1158,7 @@ export class MapEngine {
       if (clash) continue;
       rects.push(x0, y0, x0 + wPt, y0 + hPt, k);
       placed.push(k);
+      if (k < 0) islandsNamed++;
     }
     this.nameRects = rects;
 

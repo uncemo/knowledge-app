@@ -1,6 +1,5 @@
 /** d3-force-3d ships no types; it is d3-force with a third dimension. Only what the map uses. */
 declare module 'd3-force-3d' {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   type Any = any;
   export interface Simulation {
     tick(n?: number): Simulation;

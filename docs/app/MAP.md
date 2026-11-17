@@ -36,6 +36,13 @@ stable placement still work as described).
   (`MapKey.tsx`) sits bottom left: the main kinds, and every kind with counts when opened.
 - **Island name size** follows island size (pages passing the filter, against the biggest):
   ≥60% `islandBig` 19 pt, ≥25% `island` 15 pt, else `islandSmall` 12 pt (muted).
+- **Island name count**: at most 10 island names with the whole map in view, rising to 20 at
+  twice as close (`ISLAND_NAMES`, `ISLAND_NAMES_MAX`), biggest islands first.
+- **Stress demo** (`demo_server.sh --stress`, `STRESS_LINES`): 1,000 people in 25 circles plus
+  ~3,800 companies, ideas, places, talks, events, photos, PDFs and opinions. Measured 2026-11-17
+  in the iOS Simulator: 20k person lines -> 25 islands, first arrange ~2 min; 100k -> one clump,
+  ~3 min; every pair (499,500, people only) -> one ball, 86 MB, ~9 fps on a Mac. /graph is
+  gzip-compressed (7.2 MB -> 2.2 MB at 20k) and fetches line tags in parts past 32,767 lines.
 - **Filter**: tapping kinds in the key (`filterKinds` on MapCanvas) keeps those bright and dims
   the rest like focus does; only pages of those kinds are named, and only islands holding some
   keep their names (sized by how many they hold). "Show all" clears it. Focus wins over filter.

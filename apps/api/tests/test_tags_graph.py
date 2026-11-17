@@ -100,3 +100,10 @@ async def test_line_tags_come_back_when_looked_up_in_parts(client, add, monkeypa
     monkeypatch.setattr(tags_router, "GRAPH_IN_CHUNK", 1)
     edges = (await client.get("/graph")).json()["edges"]
     assert sorted(e["tags"] for e in edges) == [["friends"], ["work"]]
+
+
+async def test_big_answers_come_compressed(client, add):
+    await build(add)
+    r = await client.get("/graph", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and r.headers.get("content-encoding") == "gzip"
+    assert len(r.json()["nodes"]) == 5  # the client unpacks it as usual

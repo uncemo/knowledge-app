@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from app.auth import require_auth
 from app.config import get_settings
@@ -37,6 +38,10 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+# Answers bigger than 1 KB go compressed when the app asks for it (the phone always does): the
+# map's /graph is mostly repeated ids and shrinks about tenfold.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
 app.include_router(entries.router, dependencies=[Depends(require_auth)])
 app.include_router(things.router, dependencies=[Depends(require_auth)])
