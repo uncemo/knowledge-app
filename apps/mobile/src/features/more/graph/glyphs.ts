@@ -1,10 +1,10 @@
 /**
  * Small kind glyphs drawn inside map bubbles, as SVG path data on a 24 x 24 grid centred on 12,12.
  * They follow the app's Ionicons (person, business, bulb...) closely enough to read as the same
- * kinds, but are plain paths so hundreds of them can be baked into ONE memoised <Path>.
+ * kinds, but are plain paths: the map parses each once (Skia.Path.MakeFromSVGString) and places it with a
+ * matrix, batching all glyphs of a bubble group into one path.
  *
- * Grammar is kept tiny on purpose: absolute M L H V C A Z only, so `placeGlyph` can move and scale
- * them with a string pass instead of an SVG transform per bubble. Fill with the even-odd rule:
+ * Grammar is kept tiny on purpose: absolute M L H V C A Z only. Fill with the even-odd rule:
  * inner sub-paths are holes.
  */
 
@@ -88,62 +88,4 @@ const GLYPHS: Record<string, string> = {
 export function glyphFor(type: string, isAgent: boolean): string {
   if (isAgent) return GLYPHS.agent;
   return GLYPHS[type] ?? GLYPHS.other;
-}
-
-const TOKEN = /[MLHVCAZ]|-?\d*\.?\d+(?:e-?\d+)?/gi;
-
-/**
- * Move a glyph so its centre (12,12) lands on cx,cy, scaled so the 24-unit grid spans `size`.
- * Only absolute commands are supported (see the file comment).
- */
-export function placeGlyph(glyph: string, cx: number, cy: number, size: number): string {
-  const s = size / 24;
-  const X = (v: number) => (cx + (v - 12) * s).toFixed(2);
-  const Y = (v: number) => (cy + (v - 12) * s).toFixed(2);
-  const tokens = glyph.match(TOKEN) ?? [];
-  let out = '';
-  let cmd = '';
-  let i = 0;
-  while (i < tokens.length) {
-    const tk = tokens[i];
-    if (/[A-Za-z]/.test(tk)) {
-      cmd = tk.toUpperCase();
-      out += cmd;
-      i++;
-      if (cmd === 'Z') continue;
-    }
-    const n = (k: number) => Number(tokens[i + k]);
-    switch (cmd) {
-      case 'M':
-      case 'L':
-        out += `${X(n(0))} ${Y(n(1))} `;
-        i += 2;
-        break;
-      case 'H':
-        out += `${X(n(0))} `;
-        i += 1;
-        break;
-      case 'V':
-        out += `${Y(n(0))} `;
-        i += 1;
-        break;
-      case 'C':
-        out += `${X(n(0))} ${Y(n(1))} ${X(n(2))} ${Y(n(3))} ${X(n(4))} ${Y(n(5))} `;
-        i += 6;
-        break;
-      case 'A':
-        out += `${(n(0) * s).toFixed(2)} ${(n(1) * s).toFixed(2)} ${n(2)} ${n(3)} ${n(4)} ${X(n(5))} ${Y(n(6))} `;
-        i += 7;
-        break;
-      default:
-        // Unknown or stray token: skip it rather than draw garbage.
-        i++;
-    }
-  }
-  return out;
-}
-
-/** A full circle as path data (one sub-path), for batching many dots into one <Path>. */
-export function circlePath(cx: number, cy: number, r: number): string {
-  return `M${(cx - r).toFixed(1)} ${cy.toFixed(1)}a${r.toFixed(2)} ${r.toFixed(2)} 0 1 0 ${(2 * r).toFixed(2)} 0a${r.toFixed(2)} ${r.toFixed(2)} 0 1 0 ${(-2 * r).toFixed(2)} 0Z`;
 }

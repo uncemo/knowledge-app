@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  keepPreviousData,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -36,9 +35,6 @@ export const keys = {
   tags: () => ['tags'] as const,
   tag: (name: string) => ['tag', name] as const,
   graph: (tags: string[] = [], types: string[] = []) => ['graph', tags, types] as const,
-  graphAround: (id: string, depth: number, limit: number) => ['graph', 'around', id, depth, limit] as const,
-  graphGroups: () => ['graph', 'groups'] as const,
-  graphGroup: (id: string, limit: number) => ['graph', 'group', id, limit] as const,
   suggestions: (status?: SuggestionStatus, opts?: { kind?: SuggestionKind; limit?: number }) =>
     status ? (['suggestions', status, opts ?? {}] as const) : (['suggestions'] as const),
   agentLog: () => ['agentLog'] as const,
@@ -195,33 +191,6 @@ export function useGraph(params: GraphParams = {}) {
   return useQuery({
     queryKey: keys.graph(tags, types),
     queryFn: () => api.graph({ tags, types, limit: params.limit ?? GRAPH_LIMIT }),
-  });
-}
-
-export const AROUND_LIMIT = 150;
-export const GROUP_LIMIT = 300;
-
-/** The map around one page. The previous map stays on screen while the next one loads. */
-export function useGraphAround(id: string | null, opts: { depth?: number; limit?: number } = {}) {
-  const depth = opts.depth ?? 2;
-  const limit = opts.limit ?? AROUND_LIMIT;
-  return useQuery({
-    queryKey: keys.graphAround(id ?? '', depth, limit),
-    queryFn: () => api.graphAround(id!, { depth, limit }),
-    enabled: !!id,
-    placeholderData: keepPreviousData,
-  });
-}
-
-export function useGraphGroups(opts: { enabled?: boolean } = {}) {
-  return useQuery({ queryKey: keys.graphGroups(), queryFn: () => api.graphGroups(), enabled: opts.enabled ?? true });
-}
-
-export function useGraphGroup(id: string | null, limit = GROUP_LIMIT) {
-  return useQuery({
-    queryKey: keys.graphGroup(id ?? '', limit),
-    queryFn: () => api.graphGroup(id!, limit),
-    enabled: !!id,
   });
 }
 

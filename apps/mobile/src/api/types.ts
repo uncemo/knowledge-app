@@ -154,12 +154,6 @@ export type GraphNode = {
   holder?: OpinionHolder | null;
   tags: string[];
   lines: number;
-  /** Steps from the centre, in a map around one page. */
-  depth?: number | null;
-  /** Small things joined to it (talks, photos...) left out of this view. */
-  hidden?: number;
-  /** Which overview group it belongs to. */
-  group?: string | null;
 };
 
 export type GraphEdge = { id: string; source: string; target: string; relation: string; tags: string[] };
@@ -167,29 +161,7 @@ export type GraphEdge = { id: string; source: string; target: string; relation: 
 export type GraphOut = {
   nodes: GraphNode[];
   edges: GraphEdge[];
-  /** Set for a map around one page. */
-  center?: string | null;
-  /** How many there were before the view was cut down. */
-  total?: number | null;
 };
-
-/** A cluster of closely connected pages, for the zoomed-out overview. */
-export type GraphGroup = {
-  id: string;
-  label: string;
-  /** Every page in it, small ones included. */
-  size: number;
-  /** People, companies and ideas in it. */
-  main: number;
-  kinds: Record<string, number>;
-  tags: string[];
-  /** Its best connected pages. */
-  top: ThingRef[];
-};
-
-export type GroupEdge = { source: string; target: string; weight: number };
-
-export type GroupsOut = { groups: GraphGroup[]; edges: GroupEdge[]; self_id?: string | null };
 
 export type ChatTurn = { role: 'user' | 'assistant'; content: string };
 

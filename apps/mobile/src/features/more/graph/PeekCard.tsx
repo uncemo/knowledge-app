@@ -3,7 +3,7 @@ import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutDown } from 'react-native
 import { Button, IconButton, KindIcon, Text } from '@/src/components/ui';
 import { useTheme } from '@/src/theme';
 import { fullName, kindLine } from './focus';
-import type { MapNode } from './layout';
+import type { MapNode } from './mapTypes';
 
 export type PeekCardProps = {
   node: MapNode;
@@ -11,8 +11,6 @@ export type PeekCardProps = {
   counts: string;
   onSeeAll: () => void;
   onOpen: () => void;
-  /** Re-centre the map on this page; left out when the map is already around it. */
-  onCentre?: () => void;
   onClose: () => void;
   onLayout?: (e: LayoutChangeEvent) => void;
   reduceMotion?: boolean;
@@ -22,9 +20,9 @@ export type PeekCardProps = {
  * The compact card at the bottom of the map for the focused bubble: what it is, what it is joined
  * to, and two ways in. It stays mounted while focus moves between bubbles, so only its text changes.
  */
-export function PeekCard({ node, counts, onSeeAll, onOpen, onCentre, onClose, onLayout, reduceMotion }: PeekCardProps) {
+export function PeekCard({ node, counts, onSeeAll, onOpen, onClose, onLayout, reduceMotion }: PeekCardProps) {
   const t = useTheme();
-  const k = t.kind(node.is_agent ? 'agent' : node.type);
+  const k = t.kind(node.kind);
   const name = fullName(node);
   const color = node.is_self ? t.colors.accent : k.color;
   return (
@@ -53,7 +51,7 @@ export function PeekCard({ node, counts, onSeeAll, onOpen, onCentre, onClose, on
           accessibilityLabel={`${name}, ${kindLine(node, k.label)}. ${counts}.`}
           accessibilityHint="Shows everything about it"
         >
-          <KindIcon type={node.is_agent ? 'agent' : node.type} size={22} tinted circle={46} />
+          <KindIcon type={node.kind} size={22} tinted circle={46} />
           <View style={styles.grow}>
             <Text variant="headline" numberOfLines={2}>
               {name}
@@ -68,29 +66,10 @@ export function PeekCard({ node, counts, onSeeAll, onOpen, onCentre, onClose, on
         </Pressable>
         <View style={[styles.row, styles.corner]}>
           <IconButton icon="open-outline" tone="muted" accessibilityLabel="Open page" onPress={onOpen} />
-          <IconButton icon="close" tone="muted" accessibilityLabel="Close, show the whole map" onPress={onClose} />
+          <IconButton icon="close" tone="muted" accessibilityLabel="Close" onPress={onClose} />
         </View>
       </View>
-      <View style={[styles.row, { gap: t.spacing.sm }]}>
-        {onCentre ? (
-          <Button
-            label="Centre here"
-            icon="locate-outline"
-            size="sm"
-            onPress={onCentre}
-            accessibilityHint="Shows the map around this page"
-            style={styles.grow}
-          />
-        ) : null}
-        <Button
-          label="See everything"
-          icon="albums-outline"
-          size="sm"
-          variant={onCentre ? 'secondary' : 'primary'}
-          onPress={onSeeAll}
-          style={styles.grow}
-        />
-      </View>
+      <Button label="See everything" icon="albums-outline" size="sm" variant="primary" onPress={onSeeAll} />
     </Animated.View>
   );
 }

@@ -1,413 +1,317 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Keyboard, Platform, StyleSheet, View } from 'react-native';
-import {
-  isApiError,
-  useGraphAround,
-  useGraphGroup,
-  useGraphGroups,
-  useThings,
-  type GraphOut,
-  type GroupsOut,
-} from '@/src/api';
-import { EmptyState, ErrorState, Header, IconButton, ObjectRow, Screen, SearchField, Segmented, Text } from '@/src/components/ui';
-import { adjacency, focusOf, fullName, peekCounts } from '@/src/features/more/graph/focus';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AccessibilityInfo, ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { GRAPH_LIMIT, useGraph } from '@/src/api';
+import { EmptyState, ErrorState, Icon, ObjectRow, SearchField, Text } from '@/src/components/ui';
+import { fullName, peekCounts } from '@/src/features/more/graph/focus';
+import { placeGraph } from '@/src/features/more/graph/layoutEngine';
+import { readCamera, readSnapshot, saveCamera, saveSnapshotSoon, type CachedMap } from '@/src/features/more/graph/mapCache';
 import { MapCanvas } from '@/src/features/more/graph/MapCanvas';
+import type { CameraRequest, MapCamera, MapNode, MapScene } from '@/src/features/more/graph/mapTypes';
 import { NodeCard } from '@/src/features/more/graph/NodeCard';
 import { PeekCard } from '@/src/features/more/graph/PeekCard';
-import {
-  cachedLayout,
-  computeLayout,
-  prepareGroups,
-  prepareMap,
-  type MapData,
-  type Positions,
-} from '@/src/features/more/graph/layout';
-import { displayName, formatCount, haptics, isDay, openThing, useDebouncedValue, useReduceMotion } from '@/src/lib';
-import { kvDelete, kvGet, kvSet } from '@/src/storage';
+import { prepareGraph, sameGraph, searchIndex, searchPages } from '@/src/features/more/graph/prepare';
+import { formatCount, haptics, openThing, useReduceMotion } from '@/src/lib';
 import { useTheme } from '@/src/theme';
 
-type Mode = 'around' | 'overview' | 'group';
-
-/** The last page the map was centred on, per device. */
-const CENTRE_KEY = 'map.centre';
 /** Room kept for the peek card before it has measured itself. */
 const PEEK_GUESS = 150;
-const FOOTER_SPACE = 56;
+const NO_FRESH: ReadonlySet<number> = new Set();
 
 /**
- * Map (DESIGN.md 4.9). Big maps are never drawn whole:
- * - Around: the neighbourhood of one page (Me by default, or the last centre), re-centred by
- *   "Centre here", by search, or back to the previous centre.
- * - Overview: groups of closely joined pages; tap one to see its pages. Pinching far out of a
- *   map switches here.
- * Small things (talks, photos...) further out are collapsed into "+N" on their page.
+ * Map (DESIGN.md 4.9, MAP.md): one simple map of everything, like a city map. The last map shows
+ * at once from the device; GET /graph refreshes it in the background, and new pages are placed
+ * next to their neighbours without moving the rest.
  */
 export default function MapScreen() {
   const t = useTheme();
+  const safe = useSafeAreaInsets();
   const reduceMotion = useReduceMotion();
-  const [mode, setMode] = useState<Mode>('around');
-  const [centre, setCentre] = useState<string | null>(null);
-  /** The name of a centre picked but not drawn yet, so the bar can say where we are going. */
-  const [centreName, setCentreName] = useState<string | null>(null);
-  const [trail, setTrail] = useState<string[]>([]);
-  const [groupId, setGroupId] = useState<string | null>(null);
-  /** The full card (NodeCard) is open for this id. */
-  const [picked, setPicked] = useState<string | null>(null);
-  /** The focused bubble: highlighted on the map, with the peek card. */
-  const [focusId, setFocusId] = useState<string | null>(null);
-  const [peekH, setPeekH] = useState(0);
-  const [text, setText] = useState('');
-  const q = useDebouncedValue(text.trim(), 250);
+  const graphQ = useGraph();
 
-  // The remembered centre loads once; until then nothing is fetched around a guess.
-  const [stored, setStored] = useState<{ id: string | null } | null>(null);
+  // ---- the map on the device, read once
+  const [boot, setBoot] = useState<{ camera: MapCamera | null } | null>(null);
+  const [scene, setScene] = useState<MapScene | null>(null);
+  /** The last finished layout: the base new pages are placed against. */
+  const placedRef = useRef<CachedMap | null>(null);
   useEffect(() => {
     let alive = true;
-    void kvGet<string>(CENTRE_KEY).then((id) => alive && setStored({ id: typeof id === 'string' ? id : null }));
+    void Promise.all([readSnapshot(), readCamera()]).then(([cached, camera]) => {
+      if (!alive) return;
+      if (cached && !placedRef.current) {
+        placedRef.current = cached;
+        setScene({ graph: cached.graph, x: cached.x, y: cached.y, settling: false, fresh: NO_FRESH });
+      }
+      setBoot({ camera });
+    });
     return () => {
       alive = false;
     };
   }, []);
 
-  const groupsQ = useGraphGroups();
-  const selfId = groupsQ.data?.self_id ?? null;
-  // A centre that turned out to be merged or deleted (404) is skipped in favour of Me.
-  const [dead, setDead] = useState<string | null>(null);
-  const wanted = centre ?? stored?.id ?? null;
-  const centreId = wanted && wanted !== dead ? wanted : stored && groupsQ.data ? selfId : null;
-  const aroundQ = useGraphAround(mode === 'around' ? centreId : null);
-  const groupQ = useGraphGroup(mode === 'group' ? groupId : null);
-
-  const aroundGone = isApiError(aroundQ.error) && aroundQ.error.status === 404;
-  if (aroundGone && centreId && centreId !== dead && centreId !== selfId) setDead(centreId);
-  useEffect(() => {
-    if (dead) void kvDelete(CENTRE_KEY);
-  }, [dead]);
-
-  const active = mode === 'overview' ? groupsQ : mode === 'group' ? groupQ : aroundQ;
-  const space = mode === 'group' ? `group:${groupId}` : mode;
-  const data = useMemo(() => toMap(mode, active.data), [mode, active.data]);
-  const layoutKey = data ? `${space}#${data.signature}` : null;
-
-  // Layout off the render path, in chunks. What is on screen stays until the next map is ready,
-  // so the canvas can move from one map to the next.
-  const [laid, setLaid] = useState<{ key: string; data: MapData; positions: Positions } | null>(null);
+  // ---- the server's map, placed against what is already there
+  const serverGraph = useMemo(() => (graphQ.data ? prepareGraph(graphQ.data) : null), [graphQ.data]);
   const [layoutFailed, setLayoutFailed] = useState<string | null>(null);
+  const [layoutTry, setLayoutTry] = useState(0);
   useEffect(() => {
-    if (!data || !layoutKey || data.nodes.length === 0) return;
-    if (laid?.key === layoutKey) return;
-    const job = computeLayout(space, data);
+    if (!boot || !serverGraph) return;
+    const base = placedRef.current;
+    if (base && sameGraph(base.graph, serverGraph)) return;
+    const job = placeGraph(serverGraph, base, (p) =>
+      setScene({ graph: serverGraph, x: p.x, y: p.y, settling: true, fresh: NO_FRESH }),
+    );
     job.promise.then(
-      (positions) => setLaid({ key: layoutKey, data, positions }),
-      () => setLayoutFailed(layoutKey),
+      (p) => {
+        const done: CachedMap = { graph: serverGraph, x: p.x, y: p.y, loose: p.loose };
+        placedRef.current = done;
+        setLayoutFailed(null);
+        setScene({ ...done, settling: false, fresh: p.fresh });
+        saveSnapshotSoon(done);
+      },
+      () => setLayoutFailed(serverGraph.signature),
     );
     return job.cancel;
-  }, [data, layoutKey, space, laid?.key]);
-  const instant = data && layoutKey && laid?.key !== layoutKey ? cachedLayout(space, data) : null;
-  const shown = useMemo(
-    () => (instant && data && layoutKey ? { key: layoutKey, data, positions: instant } : laid),
-    [instant, data, layoutKey, laid],
-  );
-  const settled = !!shown && shown.key === layoutKey;
+  }, [boot, serverGraph, layoutTry]);
 
-  // Focus lives in what is drawn; a map that no longer has the focused page clears it.
-  const adj = useMemo(() => (shown ? adjacency(shown.data) : null), [shown]);
-  const focus = shown && adj && mode !== 'overview' ? focusOf(shown.data, adj, focusId) : null;
-  const focusNode = shown && focus ? shown.data.nodes[focus.index] : null;
+  const graph = scene?.graph ?? null;
 
-  const centreOn = useCallback(
-    (id: string, name?: string) => {
-      haptics.selection();
-      setCentreName(name ?? null);
-      if (mode === 'around' && centreId && centreId !== id) setTrail((x) => [...x.slice(-19), centreId]);
-      setCentre(id);
-      setMode('around');
-      setFocusId(id);
-      void kvSet(CENTRE_KEY, id);
-    },
-    [mode, centreId],
-  );
+  // ---- focus (a page tapped or found) and the full card
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const focusIndex = graph && focusId ? (graph.index.get(focusId) ?? -1) : -1;
+  const focusNode = graph && focusIndex >= 0 ? graph.nodes[focusIndex] : null;
 
-  const back = () => {
-    const prev = trail[trail.length - 1];
-    if (!prev) return;
+  const [cameraReq, setCameraReq] = useState<CameraRequest | null>(null);
+  const fly = (id: string) => setCameraReq((prev) => ({ kind: 'fly', id, nonce: (prev?.nonce ?? 0) + 1 }));
+  const fit = () => {
     haptics.selection();
-    setTrail((x) => x.slice(0, -1));
-    setCentreName(null);
-    setCentre(prev);
-    setFocusId(prev);
-    void kvSet(CENTRE_KEY, prev);
+    setCameraReq((prev) => ({ kind: 'fit', nonce: (prev?.nonce ?? 0) + 1 }));
   };
 
-  const showMode = (next: 'around' | 'overview') => {
-    if (next === mode) return;
-    haptics.selection();
-    setFocusId(null);
-    setMode(next);
+  const announce = (n: MapNode) => {
+    if (Platform.OS === 'web') return;
+    AccessibilityInfo.announceForAccessibility(`${fullName(n)}, ${t.kind(n.kind).label} focused`);
   };
 
-  const onTapMap = (id: string | null) => {
-    if (mode === 'overview') {
-      // Only once the overview itself is drawn (not the map it is replacing).
-      if (!id || !settled) return;
-      haptics.selection();
-      setGroupId(id);
-      setFocusId(null);
-      setMode('group');
+  const focus = (n: MapNode) => {
+    haptics.selection();
+    setFocusId(n.id);
+    announce(n);
+  };
+
+  const onTapNode = (id: string | null) => {
+    Keyboard.dismiss();
+    if (id && focusNode && id === focusNode.id) {
+      setPicked(id);
       return;
     }
-    if (id && id === focusId) {
-      // A second tap on the focused bubble: centre there, or (already the centre) everything about it.
-      if (mode === 'around' && id === centreId) setPicked(id);
-      else centreOn(id, shown ? nameOf(shown.data, id) : undefined);
-      return;
-    }
-    if (id !== focusId) haptics.selection();
-    setFocusId(id);
-    if (id && Platform.OS === 'ios' && shown) {
-      const n = shown.data.nodes.find((x) => x.id === id);
-      if (n) AccessibilityInfo.announceForAccessibility(`${fullName(n)} focused`);
-    }
+    const i = id && graph ? graph.index.get(id) : undefined;
+    if (graph && i !== undefined) focus(graph.nodes[i]);
+    else setFocusId(null);
   };
 
-  const onZoomOutFar = useCallback(() => {
-    if (mode === 'overview' || !groupsQ.data?.groups.length) return;
-    haptics.selection();
-    setFocusId(null);
-    setMode('overview');
-  }, [mode, groupsQ.data]);
-
-  // ---- search: any page becomes the new centre
-  const search = useThings({ q, limit: 8 }, { enabled: q.length > 0 });
-  const results = (search.data ?? []).filter((x) => !isDay(x.type));
+  // ---- Find a page: local over the loaded map
+  const [text, setText] = useState('');
+  const folded = useMemo(() => (graph ? searchIndex(graph) : []), [graph]);
   const searching = text.trim().length > 0;
+  const results = graph && searching ? searchPages(graph, folded, text, 8) : [];
+  const pick = (n: MapNode) => {
+    Keyboard.dismiss();
+    setText('');
+    focus(n);
+    fly(n.id);
+  };
 
-  // ---- what the bar under the switch says
-  const group = groupsQ.data?.groups.find((g) => g.id === groupId) ?? null;
-  const centreNode =
-    mode === 'around' && shown && settled ? shown.data.nodes.find((n) => n.id === centreId) ?? null : null;
-  let context: ReactNode = null;
-  if (mode === 'group') {
-    context = (
-      <ContextBar
-        backLabel="Back to the overview"
-        onBack={() => showMode('overview')}
-        title={group?.label ?? 'Group'}
-        detail={group ? `${formatCount(group.size)} pages` : undefined}
-      />
-    );
-  } else if (mode === 'around') {
-    context = (
-      <ContextBar
-        backLabel="Back to the previous centre"
-        onBack={trail.length ? back : undefined}
-        title={
-          centreNode
-            ? `Around ${centreNode.is_self ? 'you' : fullName(centreNode)}`
-            : centreName
-              ? `Around ${centreName}`
-              : 'Around'
-        }
-        detail={
-          centreNode && shown?.data.cut
-            ? `closest ${formatCount(shown.data.nodes.length)} of ${formatCount(shown.data.total)}`
-            : undefined
-        }
-      />
-    );
-  }
+  // ---- overlays measure themselves so the map keeps clear of them
+  const [barH, setBarH] = useState(0);
+  const [peekH, setPeekH] = useState(0);
+  const barBottom = barH || safe.top + 60;
 
-  // ---- body
+  // ---- what to show
+  const hasMap = !!scene && scene.graph.nodes.length > 0;
   let body: ReactNode;
-  const loadingFirst = !shown && (stored === null || active.isPending || (mode === 'around' && !centreId && groupsQ.isPending));
-  if (active.isError && !active.data && !aroundGone) {
-    body = <ErrorState error={active.error} onRetry={() => void active.refetch()} />;
-  } else if (mode === 'around' && stored && groupsQ.data && !centreId) {
-    // No page of my own and nothing remembered: the overview is the way in.
-    body = groupsQ.data.groups.length ? (
-      <EmptyState
-        icon="git-network-outline"
-        title="Pick a place to start"
-        body="Search for a page above, or look at the overview."
-        action={{ label: 'Show the overview', onPress: () => showMode('overview') }}
-      />
-    ) : (
+  if (!scene) {
+    if (graphQ.isError) body = <ErrorState error={graphQ.error} onRetry={() => void graphQ.refetch()} />;
+    else if (layoutFailed && layoutFailed === serverGraph?.signature) {
+      body = (
+        <EmptyState
+          icon="alert-circle-outline"
+          title="Couldn't arrange the map."
+          body="Try again in a moment."
+          action={{ label: 'Try again', onPress: () => setLayoutTry((n) => n + 1) }}
+        />
+      );
+    } else body = <Centered text="Loading the map..." />;
+  } else if (!hasMap) {
+    body = (
       <EmptyState icon="git-network-outline" title="Your map is empty" body="Pages and lines appear here as you add notes." />
     );
-  } else if (mode === 'overview' && groupsQ.data && groupsQ.data.groups.length === 0) {
-    body = (
-      <EmptyState
-        icon="apps-outline"
-        title="No groups yet"
-        body="Groups appear as your map grows."
-        action={selfId ? { label: 'Show the map around you', onPress: () => showMode('around') } : undefined}
-      />
-    );
-  } else if (data && data.nodes.length === 0 && !active.isFetching) {
-    body = <EmptyState icon="git-network-outline" title="Nothing to show here yet" />;
-  } else if (layoutFailed && layoutFailed === layoutKey) {
-    // Arranging the dots happens on the phone: nothing on the server failed.
-    body = (
-      <EmptyState
-        icon="alert-circle-outline"
-        title="Couldn't arrange the map."
-        body="Try again, or open a smaller part of it."
-        action={{ label: 'Try again', onPress: () => setLayoutFailed(null) }}
-      />
-    );
-  } else if (!shown) {
-    body = <Centered text={loadingFirst && !data ? 'Loading the map...' : 'Arranging...'} />;
-  } else {
-    const cut = mode !== 'overview' && settled && shown.data.cut;
-    const footer =
-      mode === 'overview'
-        ? settled
-          ? 'Tap a group to see its pages.'
-          : null
-        : cut
-          ? mode === 'around'
-            ? `Showing the closest ${formatCount(shown.data.nodes.length)} of ${formatCount(shown.data.total)}.`
-            : `Showing ${formatCount(shown.data.nodes.length)} of ${formatCount(shown.data.total)} in this group.`
-          : null;
-    body = (
-      <>
-        <MapCanvas
-          data={shown.data}
-          positions={shown.positions}
-          bottomInset={focusNode ? (peekH || PEEK_GUESS) + 20 : footer ? FOOTER_SPACE : 0}
-          focusId={focusNode ? focusNode.id : null}
-          onTap={onTapMap}
-          reduceMotion={reduceMotion}
-          onZoomOutFar={mode === 'overview' ? undefined : onZoomOutFar}
-        />
-        {focusNode && focus ? (
-          <View style={styles.peek} pointerEvents="box-none">
-            <PeekCard
-              node={focusNode}
-              counts={peekCounts(shown.data, focus) + (focusNode.hidden ? ` · ${focusNode.hidden} more not shown` : '')}
-              reduceMotion={reduceMotion}
-              onLayout={(e) => setPeekH(Math.round(e.nativeEvent.layout.height))}
-              onSeeAll={() => setPicked(focusNode.id)}
-              onOpen={() => openThing({ id: focusNode.id, type: focusNode.type })}
-              onCentre={mode === 'around' && focusNode.id === centreId ? undefined : () => centreOn(focusNode.id, fullName(focusNode))}
-              onClose={() => setFocusId(null)}
-            />
-          </View>
-        ) : footer ? (
-          <View style={styles.footer} pointerEvents="none">
-            <View
-              style={[styles.pill, { backgroundColor: t.colors.surface, borderColor: t.colors.border, borderRadius: t.radii.pill }]}
-              accessibilityLiveRegion="polite"
-            >
-              <Text variant="footnote" tone="muted" style={styles.center}>
-                {footer}
-              </Text>
-            </View>
-          </View>
-        ) : null}
-      </>
-    );
   }
 
-  const busy = !!shown && (active.isFetching || !settled);
+  const updateFailed = hasMap && (graphQ.isError || (!!layoutFailed && layoutFailed === serverGraph?.signature));
+  const capped = hasMap && !!graphQ.data && graphQ.data.nodes.length >= GRAPH_LIMIT;
+  let pill: ReactNode = null;
+  if (updateFailed) {
+    pill = (
+      <Pill>
+        <Text variant="footnote" tone="muted">
+          Couldn&apos;t update the map.
+        </Text>
+        <Pressable
+          onPress={() => {
+            if (graphQ.isError) void graphQ.refetch();
+            else setLayoutTry((n) => n + 1);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Try again"
+          hitSlop={12}
+          style={styles.pillAction}
+        >
+          <Text variant="footnote" color={t.colors.accent} style={styles.bold}>
+            Try again
+          </Text>
+        </Pressable>
+      </Pill>
+    );
+  } else if (scene?.settling) {
+    pill = (
+      <Pill>
+        <Text variant="footnote" tone="muted">
+          Arranging...
+        </Text>
+      </Pill>
+    );
+  } else if (capped) {
+    pill = (
+      <Pill>
+        <Text variant="footnote" tone="muted">
+          Showing the oldest {formatCount(GRAPH_LIMIT)} pages.
+        </Text>
+      </Pill>
+    );
+  }
+  const refreshing = hasMap && graphQ.isFetching && !scene?.settling && !updateFailed;
 
   return (
-    <Screen>
-      <Header title="Map" style={{ paddingBottom: t.spacing.xs }} />
-      <View style={{ gap: t.spacing.sm }}>
-        <SearchField
-          value={text}
-          onChangeText={setText}
-          placeholder="Find a page to centre on"
-          onSubmitEditing={() => {
-            if (results[0]) {
-              centreOn(results[0].id, displayName(results[0]));
-              setText('');
-            }
-          }}
+    <View style={[styles.fill, { backgroundColor: t.colors.bg }]}>
+      {hasMap && scene ? (
+        <MapCanvas
+          scene={scene}
+          focusId={focusNode ? focusNode.id : null}
+          onTapNode={onTapNode}
+          camera={cameraReq}
+          initialCamera={boot?.camera ?? null}
+          onCameraIdle={saveCamera}
+          insets={{ top: barBottom + 8, bottom: focusNode ? (peekH || PEEK_GUESS) + 24 : 16 }}
+          reduceMotion={reduceMotion}
+          accessibilityLabel={`Map of ${formatCount(scene.graph.nodes.length)} pages. Use Find a page to go to one.`}
         />
-        <Segmented
-          options={[
-            { value: 'around', label: 'Around' },
-            { value: 'overview', label: 'Overview' },
-          ]}
-          value={mode === 'around' ? 'around' : 'overview'}
-          onChange={showMode}
-        />
-        {context}
-      </View>
-      <View
-        style={[
-          styles.canvas,
-          { marginHorizontal: -t.spacing.gutter, marginTop: t.spacing.sm, borderTopColor: t.colors.border, borderTopWidth: t.sizes.hairline },
-        ]}
-      >
-        {body}
-        {busy ? (
-          <View style={styles.refreshing} pointerEvents="none">
-            <ActivityIndicator size="small" color={t.colors.textFaint} accessibilityLabel="Updating the map" />
-          </View>
-        ) : null}
-        {searching ? (
+      ) : (
+        <View style={[styles.fill, { paddingTop: safe.top, paddingHorizontal: t.spacing.gutter }]}>{body}</View>
+      )}
+
+      {hasMap ? (
+        <>
+          {/* Top bar: Find a page and fit, over a strip of the background so names do not show through. */}
           <View
-            style={[
-              styles.results,
-              { backgroundColor: t.colors.surface, borderColor: t.colors.border, borderRadius: t.radii.lg, paddingHorizontal: t.spacing.md },
-            ]}
+            style={[styles.bar, { paddingTop: safe.top + t.spacing.sm, backgroundColor: `${t.colors.bg}EB` }]}
+            onLayout={(e) => setBarH(Math.round(e.nativeEvent.layout.height))}
           >
-            {search.isPending || q !== text.trim() ? (
-              <Text variant="subhead" tone="muted" style={styles.resultNote}>
-                Searching...
-              </Text>
-            ) : results.length === 0 ? (
-              <Text variant="subhead" tone="muted" style={styles.resultNote}>
-                No pages match “{text.trim()}”.
-              </Text>
-            ) : (
-              results.map((r, i) => (
-                <ObjectRow
-                  key={r.id}
-                  thing={r}
-                  separator={i < results.length - 1}
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    setText('');
-                    centreOn(r.id, displayName(r));
-                  }}
-                />
-              ))
-            )}
+            <View style={[styles.barRow, { paddingHorizontal: t.spacing.gutter, gap: t.spacing.sm, maxWidth: t.sizes.maxContent }]}>
+              <SearchField
+                value={text}
+                onChangeText={setText}
+                placeholder="Find a page"
+                style={styles.grow}
+                onSubmitEditing={() => {
+                  if (results[0]) pick(results[0]);
+                }}
+              />
+              <Pressable
+                onPress={fit}
+                accessibilityRole="button"
+                accessibilityLabel="Fit the whole map"
+                style={({ pressed }) => [
+                  styles.fit,
+                  { backgroundColor: t.colors.surface, borderColor: t.colors.border, opacity: pressed ? 0.6 : 1 },
+                  Platform.OS === 'web' ? styles.webShadow : styles.shadow,
+                ]}
+              >
+                <Icon name="scan-outline" size={20} color={t.colors.text} />
+              </Pressable>
+            </View>
           </View>
-        ) : null}
-      </View>
+
+          {pill ? (
+            <View style={[styles.pillWrap, { top: barBottom + t.spacing.sm }]} pointerEvents="box-none">
+              {pill}
+            </View>
+          ) : null}
+          {refreshing ? (
+            <View style={[styles.refreshing, { top: barBottom + t.spacing.sm, right: t.spacing.gutter }]} pointerEvents="none">
+              <ActivityIndicator size="small" color={t.colors.textFaint} accessibilityLabel="Updating the map" />
+            </View>
+          ) : null}
+
+          {focusNode && graph && !searching ? (
+            <View style={styles.peek} pointerEvents="box-none">
+              <PeekCard
+                node={focusNode}
+                counts={peekCounts(graph, focusIndex)}
+                reduceMotion={reduceMotion}
+                onLayout={(e) => setPeekH(Math.round(e.nativeEvent.layout.height))}
+                onSeeAll={() => setPicked(focusNode.id)}
+                onOpen={() => openThing({ id: focusNode.id, type: focusNode.type })}
+                onClose={() => setFocusId(null)}
+              />
+            </View>
+          ) : null}
+
+          {searching ? (
+            <View style={[styles.results, { top: barBottom, paddingHorizontal: t.spacing.gutter }]} pointerEvents="box-none">
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                style={[
+                  styles.resultCard,
+                  { backgroundColor: t.colors.surface, borderColor: t.colors.border, borderRadius: t.radii.lg, maxWidth: t.sizes.maxContent - 2 * t.spacing.gutter },
+                  Platform.OS === 'web' ? styles.webShadow : styles.shadow,
+                ]}
+                contentContainerStyle={{ paddingHorizontal: t.spacing.md }}
+              >
+                {results.length === 0 ? (
+                  <Text variant="subhead" tone="muted" style={styles.resultNote}>
+                    No pages match “{text.trim()}”.
+                  </Text>
+                ) : (
+                  results.map((n, i) => (
+                    <ObjectRow
+                      key={n.id}
+                      hideBadge
+                      thing={{ id: n.id, name: n.name, type: n.kind, is_self: n.is_self, is_agent: n.is_agent, holder: n.holder }}
+                      separator={i < results.length - 1}
+                      onPress={() => pick(n)}
+                    />
+                  ))
+                )}
+              </ScrollView>
+            </View>
+          ) : null}
+        </>
+      ) : null}
+
       <NodeCard id={picked} onClose={() => setPicked(null)} />
-    </Screen>
+    </View>
   );
 }
 
-function nameOf(data: MapData, id: string): string | undefined {
-  const n = data.nodes.find((x) => x.id === id);
-  return n ? fullName(n) : undefined;
-}
-
-/** Turn whatever the current view fetched into something to draw. */
-function toMap(mode: Mode, out: GraphOut | GroupsOut | undefined): MapData | null {
-  if (!out) return null;
-  if (mode === 'overview') return 'groups' in out ? prepareGroups(out) : null;
-  return 'nodes' in out ? prepareMap(out) : null;
-}
-
-function ContextBar({ title, detail, onBack, backLabel }: { title: string; detail?: string; onBack?: () => void; backLabel: string }) {
+function Pill({ children }: { children: ReactNode }) {
   const t = useTheme();
   return (
-    <View style={[styles.contextBar, { gap: t.spacing.xs }]}>
-      {onBack ? (
-        <IconButton icon="chevron-back" accessibilityLabel={backLabel} onPress={onBack} style={styles.backBtn} />
-      ) : null}
-      <Text variant="subhead" numberOfLines={1} style={styles.grow} accessibilityRole="header">
-        {title}
-        {detail ? <Text variant="subhead" tone="muted">{`  ·  ${detail}`}</Text> : null}
-      </Text>
+    <View
+      style={[styles.pill, { backgroundColor: t.colors.surface, borderColor: t.colors.border, borderRadius: t.radii.pill, gap: t.spacing.sm }]}
+      accessibilityLiveRegion="polite"
+    >
+      {children}
     </View>
   );
 }
@@ -425,24 +329,35 @@ function Centered({ text }: { text: string }) {
 }
 
 const styles = StyleSheet.create({
-  canvas: { flex: 1 },
-  centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
-  footer: { position: 'absolute', left: 16, right: 72, bottom: 12, alignItems: 'center' },
-  pill: { paddingHorizontal: 14, paddingVertical: 8, borderWidth: StyleSheet.hairlineWidth, maxWidth: 420 },
-  center: { textAlign: 'center' },
-  refreshing: { position: 'absolute', top: 10, right: 16 },
-  peek: { position: 'absolute', left: 12, right: 12, bottom: 12, alignItems: 'center' },
-  results: {
-    position: 'absolute',
-    top: 8,
-    left: 12,
-    right: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: 560,
-    alignSelf: 'center',
-  },
-  resultNote: { paddingVertical: 14 },
-  contextBar: { flexDirection: 'row', alignItems: 'center', minHeight: 32 },
-  backBtn: { marginLeft: -12, marginVertical: -6 },
+  fill: { flex: 1 },
   grow: { flex: 1 },
+  bold: { fontWeight: '600' },
+  centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
+  bar: { position: 'absolute', top: 0, left: 0, right: 0, paddingBottom: 8 },
+  barRow: { flexDirection: 'row', alignItems: 'center', width: '100%', alignSelf: 'center' },
+  fit: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  shadow: { shadowColor: '#000', shadowOpacity: 0.12, shadowRadius: 16, shadowOffset: { width: 0, height: 4 }, elevation: 6 },
+  webShadow: { boxShadow: '0 4px 20px rgba(0,0,0,0.12)' },
+  pillWrap: { position: 'absolute', left: 16, right: 16, alignItems: 'center' },
+  pill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 420,
+  },
+  pillAction: { minHeight: 44, marginVertical: -12, paddingHorizontal: 4, justifyContent: 'center' },
+  refreshing: { position: 'absolute' },
+  peek: { position: 'absolute', left: 12, right: 12, bottom: 12, alignItems: 'center' },
+  results: { position: 'absolute', left: 0, right: 0, bottom: 0, alignItems: 'center' },
+  resultCard: { flexGrow: 0, width: '100%', borderWidth: StyleSheet.hairlineWidth },
+  resultNote: { paddingVertical: 14 },
 });

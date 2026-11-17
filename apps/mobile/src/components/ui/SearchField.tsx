@@ -1,5 +1,5 @@
 import { forwardRef } from 'react';
-import { Pressable, StyleSheet, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, Pressable, StyleSheet, TextInput, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { useTheme } from '@/src/theme';
 import { Icon } from './Icon';
 
@@ -43,7 +43,7 @@ export const SearchField = forwardRef<TextInput, SearchFieldProps>(function Sear
         accessibilityLabel={placeholder}
         maxFontSizeMultiplier={t.maxFontSizeMultiplier}
         testID={testID}
-        style={[styles.input, t.type.body, { color: t.colors.text }]}
+        style={[styles.input, t.type.body, { color: t.colors.text }, Platform.OS === 'web' ? webNoOutline : null]}
       />
       {value ? (
         <Pressable onPress={() => onChangeText('')} accessibilityRole="button" accessibilityLabel="Clear search" style={styles.clear}>
@@ -53,6 +53,9 @@ export const SearchField = forwardRef<TextInput, SearchFieldProps>(function Sear
     </View>
   );
 });
+
+/** The field's own rounded box shows focus; the browser's focus ring inside it is noise. */
+const webNoOutline = { outlineStyle: 'none' } as unknown as TextStyle;
 
 const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 8 },

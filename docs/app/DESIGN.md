@@ -456,37 +456,23 @@ browse everything." Network: "Can't reach your server. Your question is still in
 
 ### 4.9 Map (`app/(tabs)/map.tsx`, builder MORE)
 
-Purpose: see the whole map and jump into it.
+Purpose: one simple map of everything, like a city map: pan and pinch around it.
 
-Layout:
-1. Header "Map". Right: IconButton `funnel-outline` with a dot when filters are on.
-2. Filter bar (always visible, one scroll row): type chips (multi-select) People, Companies,
-   Ideas, Events, Talks, Places, Photos, PDFs, Opinions; then selected tags as removable TagChips;
-   then "+ Tag" chip opening a sheet (searchable list from `GET /tags`, multi-select, line "Pages
-   must have every tag you pick."). "Clear" chip when any filter is on.
-   Request: `GET /graph?types=...&tags=...&limit=5000`.
-3. Canvas (`react-native-svg`, pan and pinch with gesture-handler, double-tap to fit).
-4. Footer pill when capped (see below).
-
-Drawing:
-- Day nodes and their edges are removed before anything else.
-- Layout: force-directed computed in JS once per data set (cap 300 iterations, run in chunks so
-  the UI never blocks; show "Arranging..." until done); unconnected nodes go on an outer ring.
-  Positions cached per filter combination for the session.
-- Node: main radius 10 + min(lines, 10) * 0.6; attached radius 5; fill = kind colour; `is_self`
-  gets a 2 pt accent ring. Edges: hairline, `border` colour, 60% opacity.
-- Labels: main nodes show name when zoom ≥ 0.7; attached only when zoom ≥ 1.6. Labels truncate at
-  20 chars.
-- Tap a node (hit area at least 44 pt) → its page. No long-press menus.
-
-Scale:
-- 0 nodes, no filters: EmptyState `git-network-outline` "Your map is empty" / "Pages and lines
-  appear here as you add notes."
-- 0 nodes with filters: "Nothing matches these filters." + **Clear filters**.
-- Up to 300 nodes: show all.
-- Over 300: keep the 300 with most lines (main objects first on ties), and the edges between
-  them. Footer pill: "Showing 300 of 2,143. Add a filter to see the rest." If the server returned
-  exactly 5000: "of more than 5,000".
+**The full spec is [MAP.md](MAP.md)** (look, level of detail, interactions, performance, layout
+and cache, file plan). In short:
+- One map, no modes, no overview, no groups, no filters. Request: `GET /graph?limit=5000`.
+- Drawn with Skia (GPU), camera on the UI thread (Reanimated + gesture-handler): pan, pinch,
+  double-tap to zoom in, a fit button.
+- Semantic zoom: far out only You and main pages (person, company, idea) with a few names;
+  zooming in shows more names, then small things and their lines. Days are never drawn. Labels
+  never overlap.
+- Pages keep their place: positions are cached on the device and new pages are placed next to
+  their neighbours; the map is never reshuffled. The cached map shows at once, then refreshes.
+- "Find a page" at the top flies to a page and focuses it. Tapping a bubble focuses it (it and its
+  neighbours stay bright, the rest dims) with the PeekCard at the bottom; "See everything" opens
+  the NodeCard. Tap empty space to clear.
+- 0 pages: EmptyState `git-network-outline` "Your map is empty" / "Pages and lines appear here
+  as you add notes."
 
 ### 4.10 Suggestions (`app/(tabs)/suggestions.tsx`, builder MORE)
 
@@ -595,7 +581,8 @@ global 401 handler that clears the token and routes to Setup.
 Packages foundation adds (builders do not): `expo-image`, `expo-image-picker`,
 `expo-image-manipulator`, `expo-document-picker`, `expo-audio`, `expo-file-system`,
 `expo-secure-store`, `expo-haptics`, `expo-web-browser`, `expo-constants`, `react-native-svg`,
-`react-native-gesture-handler`, `react-native-webview` (PDF on native).
+`react-native-gesture-handler`, `react-native-webview` (PDF on native). The Map tab adds
+`@shopify/react-native-skia`, `d3-quadtree` and `@expo-google-fonts/inter` (see MAP.md).
 
 ## 6. Interface logic rules
 
