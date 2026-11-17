@@ -13,8 +13,9 @@ const IDLE_MS = 500;
 /** How long to keep drawing after the surface appears, resizes or comes back into view. */
 const WARM_UP_MS = 1000;
 const REBUILD_AFTER_MS = [400, 1500];
+const SIMULATOR = Platform.OS === 'ios' && !isDevice;
 /** Smooth edges on phones; the Simulator's emulated GPU is five times slower with them. */
-const MSAA = Platform.OS === 'ios' && !isDevice ? 0 : 4;
+const MSAA = SIMULATOR ? 0 : 4;
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
@@ -103,6 +104,7 @@ class MapController {
     // again on it, from what the old engine showed.
     const old = this.engine;
     const engine = new MapEngine(gl as unknown as WebGL2RenderingContext, this.colors);
+    engine.lightMotion = SIMULATOR;
     if (this.size.w && this.size.h) engine.setSize(this.size.w, this.size.h, PixelRatio.get());
     engine.setInsets(this.insets);
     engine.setFonts(this.fonts);

@@ -25,6 +25,12 @@ stable placement still work as described).
   be lost, so the engine rebuilds at 0.4 s and 1.5 s and keeps drawing for 1 s after start,
   resize and refocus; a new `onContextCreate` gets the old engine's scene and camera; MSAA only
   on real devices (5× slower on the Simulator); `getParameter(FRAMEBUFFER_BINDING)` throws.
+- **Simulator speed** (measured 2026-11-17, big demo): with nothing drawn a frame costs ~4 ms;
+  bubbles ~3 ms; names ~1.5 ms; the ~8,600 line strips ~30 ms. It is per triangle, not per pixel:
+  drawing at 1× and stretching (18 ms floor), 1 px lines and 16-bit indices barely helped, and
+  splitting lines made it worse. So on the Simulator only (`lightMotion`) lines hide while the map
+  moves and the idle spin is off: 60 fps in motion, lines back 120 ms after it rests. Phones draw
+  everything.
 
 ## 1. What it is
 

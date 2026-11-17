@@ -57,6 +57,8 @@ const LINE_SHORT = 140;
 const LINE_LONG = 420;
 const LONG_LINE_FADE = 0.85;
 const LINE_OPACITY_FOCUS = 0.12;
+/** With `lightMotion`, how long the map must rest before its lines come back. */
+const LIGHT_REST_MS = 120;
 const SPIN = 0.06; // rad/s while nobody has touched the map yet
 const DECAY = 5; // fling slows by e^-DECAY per second
 
@@ -170,7 +172,7 @@ function stripGeometry(ends: Float32Array, cols: Float32Array) {
   const other = new Float32Array(n * 12);
   const side = new Float32Array(n * 4);
   const color = new Float32Array(n * 12);
-  const index = new Uint32Array(n * 6);
+  const index = n * 4 <= 65536 ? new Uint16Array(n * 6) : new Uint32Array(n * 6);
   for (let k = 0; k < n; k++) {
     const e = k * 6;
     for (let v = 0; v < 4; v++) {
@@ -282,6 +284,11 @@ export class MapEngine {
   private vel = { yaw: 0, pitch: 0 };
   /** False until the owner touches the map: the map turns slowly and keeps fitted while settling. */
   touched = false;
+  /**
+   * For slow GPUs (the iOS Simulator, where thousands of line strips cost ~30 ms a frame): hide
+   * the lines while the map moves, show them again once it rests, and do not turn on its own.
+   */
+  lightMotion = false;
   private dirty = true;
   private drawUntil = 0;
   private lastFrame = 0;
@@ -706,7 +713,7 @@ export class MapEngine {
       this.vel.pitch *= f;
       this.moved();
       busy = true;
-    } else if (!this.touched && this.data && this.data.graph.nodes.length > 1) {
+    } else if (!this.touched && !this.lightMotion && this.data && this.data.graph.nodes.length > 1) {
       this.cam.yaw += SPIN * dt;
       this.dirty = true;
       busy = true;
@@ -720,6 +727,11 @@ export class MapEngine {
     this.syncCamera();
     this.project();
     const fading = this.updateLabels(dt);
+    if (this.lightMotion) {
+      const still = !busy && t - this.movedAt > LIGHT_REST_MS;
+      if (this.lines) this.lines.visible = still;
+      if (!still) this.dirty = true; // draw again once it rests, with the lines
+    }
     this.renderer.render(this.scene3, this.camera3);
     if (fading) this.dirty = true; // names still fading in or out: draw the next frame too
     return busy || fading;
