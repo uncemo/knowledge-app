@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { setAiUnavailable } from '@/src/lib/aiStatus';
 import { setOffline } from '@/src/lib/network';
-import { getSession } from '@/src/storage/session';
+import { currentToken, getSession } from '@/src/storage/session';
 import { ApiError } from './errors';
 import type { UploadFile } from './types';
 
@@ -95,7 +95,7 @@ async function readDetail(res: Response): Promise<{ detail: string | null; raw: 
 export async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const session = getSession();
   const server = opts.server ?? session.server;
-  const token = opts.token !== undefined ? opts.token : session.token;
+  const token = opts.token !== undefined ? opts.token : await currentToken();
   if (!server) throw new ApiError({ status: 0, path, message: 'No server address set' });
   // Signed out: do not send a request that can only be refused. The root layout is already
   // on its way to Setup.

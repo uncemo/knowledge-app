@@ -28,7 +28,7 @@ type TidyResult = { kind: 'done'; did: string[] } | { kind: 'error'; message: st
 export default function SettingsScreen() {
   const t = useTheme();
   const toast = useToast();
-  const { server, token } = useSession();
+  const { server, token, via, account } = useSession();
   const health = useHealth(server ?? null);
   const log = useAgentLog(LOG_LIMIT);
   const tidy = useTidy();
@@ -114,15 +114,27 @@ export default function SettingsScreen() {
           }
           accessibilityLabel={`Address, ${server ?? 'not set'}`}
         />
-        <ListRow
-          title="Token"
-          right={
-            <Text variant="callout" tone="muted">
-              {tokenShown}
-            </Text>
-          }
-          accessibilityLabel={token ? `Token ending in ${token.slice(-4)}` : 'Token not set'}
-        />
+        {via === 'account' ? (
+          <ListRow
+            title="Signed in as"
+            subtitle={
+              <Text variant="subhead" tone="muted" selectable>
+                {account ?? 'Your account'}
+              </Text>
+            }
+            accessibilityLabel={`Signed in as ${account ?? 'your account'}`}
+          />
+        ) : (
+          <ListRow
+            title="Token"
+            right={
+              <Text variant="callout" tone="muted">
+                {tokenShown}
+              </Text>
+            }
+            accessibilityLabel={token ? `Token ending in ${token.slice(-4)}` : 'Token not set'}
+          />
+        )}
         <ListRow
           title="Status"
           separator={false}
@@ -146,7 +158,7 @@ export default function SettingsScreen() {
         />
       </Group>
       <Text variant="footnote" tone="faint" style={styles.hint}>
-        To use another server or token, sign out below.
+        To use another account, server or token, sign out below.
       </Text>
 
       <Group title="The assistant">

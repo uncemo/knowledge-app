@@ -10,7 +10,9 @@
         "resourceClass": "default"
       },
       "env": {
-        "EXPO_PUBLIC_SERVER_URL": "https://api-production-07bc0772.up.railway.app"
+        "EXPO_PUBLIC_SERVER_URL": "https://api-production-07bc0772.up.railway.app",
+        "EXPO_PUBLIC_SUPABASE_URL": "https://xlajmsrptnshlessrtxm.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_KEY": "sb_publishable_U3UvAyyUUBD_lCBPlOcqLw_fBoCFBM9"
       }
     }
   },

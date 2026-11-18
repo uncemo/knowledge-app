@@ -15,8 +15,13 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://localhost/knowledge"
 
-    # Single user: one bearer token protects every endpoint.
+    # Single user: one bearer token protects every endpoint (the assistant link and scripts use it).
     api_token: str = DEV_API_TOKEN
+
+    # The app signs in with Supabase Auth (Apple, Google, email code). Its sign-ins are accepted
+    # only for these addresses (comma separated). Either left empty: only API_TOKEN works.
+    supabase_url: str = ""
+    owner_emails: str = ""
 
     # Left empty, the SDKs fall back to their own lookup (ANTHROPIC_API_KEY / VOYAGE_API_KEY env).
     anthropic_api_key: str = ""
@@ -79,6 +84,10 @@ class Settings(BaseSettings):
     def ai_configured(self) -> bool:
         """Both AI keys are present. Without them entries wait instead of failing."""
         return bool(self.anthropic_api_key and self.voyage_api_key)
+
+    @property
+    def owners(self) -> frozenset[str]:
+        return frozenset(e.strip().lower() for e in self.owner_emails.split(",") if e.strip())
 
     @property
     def is_production(self) -> bool:

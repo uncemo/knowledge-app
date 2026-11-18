@@ -15,7 +15,8 @@
         "NSPhotoLibraryUsageDescription": "Pick photos to save them as notes.",
         "NSMicrophoneUsageDescription": "Record a voice note to save it.",
         "ITSAppUsesNonExemptEncryption": false
-      }
+      },
+      "usesAppleSignIn": true
     },
     "web": {
       "output": "static",
@@ -25,6 +26,7 @@
       "expo-router",
       "expo-secure-store",
       "expo-image",
+      "expo-apple-authentication",
       [
         "expo-audio",
         {

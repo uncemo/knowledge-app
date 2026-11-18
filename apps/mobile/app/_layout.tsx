@@ -43,7 +43,8 @@ function Gate() {
   useEffect(() => {
     if (!loaded) return;
     void SplashScreen.hideAsync().catch(() => {});
-    const onSetup = segments[0] === 'setup';
+    // /auth finishes a sign-in by itself; do not send it to Setup halfway.
+    const onSetup = segments[0] === 'setup' || (segments[0] as string) === 'auth';
     if (!token && !onSetup) router.replace('/setup');
   }, [loaded, token, segments, router]);
 
@@ -75,6 +76,7 @@ function Gate() {
     >
       <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Home' }} />
       <Stack.Screen name="setup" options={{ headerShown: false, gestureEnabled: false, animation: 'fade' }} />
+      <Stack.Screen name="auth" options={{ headerShown: false, gestureEnabled: false, animation: 'fade' }} />
       <Stack.Screen name="settings" options={{ title: 'Settings' }} />
       <Stack.Screen name="entry/[id]" options={{ title: 'Note' }} />
       <Stack.Screen
