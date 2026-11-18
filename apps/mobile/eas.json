@@ -6,10 +6,16 @@
   "build": {
     "production": {
       "autoIncrement": true,
-      "ios": { "resourceClass": "default" }
+      "ios": {
+        "resourceClass": "default"
+      }
     }
   },
   "submit": {
-    "production": {}
+    "production": {
+      "ios": {
+        "ascAppId": "6835535020"
+      }
+    }
   }
 }
