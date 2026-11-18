@@ -169,7 +169,7 @@ async def entry_file(
     return Response(
         content=data,
         media_type=entry.media_type or "application/octet-stream",
-        headers={"Cache-Control": "private, max-age=86400"},
+        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
     )
 
 

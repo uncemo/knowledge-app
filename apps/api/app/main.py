@@ -8,6 +8,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from app.auth import require_auth
 from app.config import get_settings
 from app.db import SessionLocal
+from app.guard import Guard
 from app.routers import ask, entries, suggestions, tags, things, usage
 from app.worker import run_forever
 
@@ -29,6 +30,10 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None if _settings.is_production else "/openapi.json",
 )
+
+# Turn away strangers and oversized bodies before anything reads the body (see app/guard.py).
+# Added first, so it sits inside CORS: browsers' preflight checks still get their answer.
+app.add_middleware(Guard)
 
 # Only for the app's web build while developing on this computer. The phone app does not need it,
 # and every call still needs the token.

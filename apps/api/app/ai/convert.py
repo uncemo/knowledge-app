@@ -6,6 +6,7 @@
     voice note           a speech-to-text service transcribes it
 """
 
+import asyncio
 import base64
 import io
 from typing import Protocol
@@ -121,7 +122,12 @@ class ClaudeConverter:
         return await ask_text(self._client, self._model, content, max_tokens=8000, role="read")
 
     async def read_pdf(self, data: bytes) -> str:
-        text, pages = pdf_text(data)
+        # pypdf is slow, blocking work: off the event loop, and given up on after a minute so one
+        # odd file can't stall every other request.
+        try:
+            text, pages = await asyncio.wait_for(asyncio.to_thread(pdf_text, data), timeout=60)
+        except TimeoutError:
+            text, pages = "", 1
         if len(text) >= MIN_CHARS_PER_PAGE * max(pages, 1):
             return text
         content = [

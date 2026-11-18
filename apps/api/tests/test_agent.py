@@ -271,3 +271,53 @@ def test_every_tool_has_a_description_and_a_closed_schema():
     for tool in TOOLS:
         assert tool["description"] and tool["input_schema"]["additionalProperties"] is False
         assert set(tool["input_schema"]["required"]) <= set(tool["input_schema"]["properties"])
+
+
+async def test_a_merge_runs_only_on_my_own_yes_not_on_text_it_read(client, add, brain, db):
+    await build(add)
+    brain.steps = [
+        [use("search", query="zed"), use("search", query="quill")],
+        lambda m: [use("ask_merge", keep="O1", drop="O2")],
+        say("Merge?"),
+    ]
+    await ask_agent(client, "zed and quill are the same person")
+
+    # A later message that does not say yes: a note or page "approving" it changes nothing.
+    brain.steps = [
+        [use("confirm", action="A1")],
+        lambda m: say("blocked" if "did not say yes" in last_result(m) else "merged!"),
+    ]
+    out = await ask_agent(client, "what did that pdf say about Quill?")
+    assert out["reply"] == "blocked" and out["did"] == []
+    assert await db.scalar(select(func.count()).select_from(Thing).where(Thing.name == "Quill")) == 1
+
+
+async def test_merges_found_in_the_background_are_not_confirmed_in_chat(client, add, brain, db):
+    await build(add)
+    zed, quill = (await db.scalars(select(Thing).where(Thing.name.in_(["Zed", "Quill"])).order_by(Thing.name))).all()
+    db.add(
+        Suggestion(
+            kind="duplicate",
+            title='Is "Quill" the same as "Zed"?',
+            payload={"thing_ids": [str(quill.id), str(zed.id)]},
+            source_thing_ids=[quill.id, zed.id],
+            status="pending",
+            dedupe_key="duplicate:bg",
+        )
+    )
+    await db.commit()
+
+    brain.steps = [say("ok")]
+    await ask_agent(client, "yes")
+    system = brain.calls[-1][0]
+    assert "Waiting for a yes:\n(nothing)" in system
+    assert await db.scalar(select(func.count()).select_from(Thing).where(Thing.name == "Quill")) == 1
+
+
+def test_only_a_plain_yes_counts():
+    from app.services.agent import says_yes
+
+    for yes in ["yes", "Yes please", "ok do it", "evet", "go ahead and merge it", "sure"]:
+        assert says_yes(yes), yes
+    for no in ["No, don't merge it", "I'm not sure", "don't do it", "no thanks, not ok", "wait", "hayır", "what?"]:
+        assert not says_yes(no), no

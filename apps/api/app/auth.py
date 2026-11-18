@@ -13,7 +13,7 @@ _bearer = HTTPBearer(auto_error=False)
 @lru_cache
 def _jwks(supabase_url: str) -> jwt.PyJWKClient:
     # Supabase signs sessions with an asymmetric key and publishes the public half here.
-    return jwt.PyJWKClient(f"{supabase_url}/auth/v1/.well-known/jwks.json", cache_keys=True, lifespan=3600)
+    return jwt.PyJWKClient(f"{supabase_url}/auth/v1/.well-known/jwks.json", cache_keys=True, lifespan=3600, timeout=5)
 
 
 def signing_key(token: str, settings: Settings):
@@ -36,6 +36,8 @@ def owner_session(token: str, settings: Settings) -> bool:
         )
     except (jwt.PyJWTError, OSError):
         return False
+    if settings.owner_ids:
+        return str(claims.get("sub") or "").lower() in settings.owner_ids
     return str(claims.get("email") or "").lower() in settings.owners
 
 

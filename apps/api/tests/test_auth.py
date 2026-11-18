@@ -14,8 +14,8 @@ KEY = ec.generate_private_key(ec.SECP256R1())
 OTHER_KEY = ec.generate_private_key(ec.SECP256R1())
 
 
-def session_token(email: str, *, key=KEY, exp: int | None = None, aud="authenticated", iss=f"{URL}/auth/v1") -> str:
-    claims = {"sub": "u1", "email": email, "aud": aud, "iss": iss, "exp": exp or int(time.time()) + 600}
+def session_token(email: str, *, sub="u1", key=KEY, exp: int | None = None, aud="authenticated", iss=f"{URL}/auth/v1") -> str:
+    claims = {"sub": sub, "email": email, "aud": aud, "iss": iss, "exp": exp or int(time.time()) + 600}
     return jwt.encode(claims, key, algorithm="ES256")
 
 
@@ -60,3 +60,10 @@ async def test_everyone_else_is_turned_away(client, signed_in, token):
 async def test_sign_ins_are_off_until_owner_emails_are_set(client, monkeypatch, signed_in):
     monkeypatch.setattr(get_settings(), "owner_emails", "")
     assert (await get(client, session_token("me@example.com"))).status_code == 401
+
+
+async def test_once_pinned_only_that_account_gets_in_whatever_its_email(client, monkeypatch, signed_in):
+    monkeypatch.setattr(get_settings(), "owner_user_ids", "AAAA-1")
+    assert (await get(client, session_token("me@example.com", sub="aaaa-1"))).status_code == 200
+    # Same email, another account (say, a sign-up that slipped through): refused.
+    assert (await get(client, session_token("me@example.com", sub="bbbb-2"))).status_code == 401

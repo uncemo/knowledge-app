@@ -1,7 +1,23 @@
 import asyncio
 import os
 
-import pytest
+# Before anything from app/ is imported: never let tests read apps/api/.env, which points at the
+# real hosted database and holds the real AI keys. Settings then come only from these values.
+TEST_DATABASE_URL = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql+asyncpg://localhost/knowledge_test"
+)
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+os.environ["ENVIRONMENT"] = "development"
+for _key in (
+    "ANTHROPIC_API_KEY", "VOYAGE_API_KEY", "TRANSCRIBE_API_KEY", "STORAGE_URL", "STORAGE_KEY",
+    "API_TOKEN", "SUPABASE_URL", "OWNER_EMAILS", "OWNER_USER_IDS", "OWNER_NAME", "TIMEZONE",
+):
+    os.environ.pop(_key, None)  # back to the built-in defaults
+from app import config as _config  # noqa: E402
+
+_config.Settings.model_config["env_file"] = None
+
+import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -21,9 +37,6 @@ from app.routers.ask import ai_services, maybe_ai_services
 from tests.fakes import FakeAsker, FakeConverter, FakeEmbedder, ScriptedMapper, ScriptedSuggester
 
 # Tests need a real Postgres with pgvector (matching is done in SQL). They use their own database.
-TEST_DATABASE_URL = os.environ.get(
-    "TEST_DATABASE_URL", "postgresql+asyncpg://localhost/knowledge_test"
-)
 
 
 @pytest.fixture(scope="session")

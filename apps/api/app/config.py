@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     # only for these addresses (comma separated). Either left empty: only API_TOKEN works.
     supabase_url: str = ""
     owner_emails: str = ""
+    # Once the owner has signed in: their Supabase user id(s). Then only that account gets in, even
+    # if someone else ever ends up with a session carrying the same email.
+    owner_user_ids: str = ""
 
     # Left empty, the SDKs fall back to their own lookup (ANTHROPIC_API_KEY / VOYAGE_API_KEY env).
     anthropic_api_key: str = ""
@@ -88,6 +91,10 @@ class Settings(BaseSettings):
     @property
     def owners(self) -> frozenset[str]:
         return frozenset(e.strip().lower() for e in self.owner_emails.split(",") if e.strip())
+
+    @property
+    def owner_ids(self) -> frozenset[str]:
+        return frozenset(i.strip().lower() for i in self.owner_user_ids.split(",") if i.strip())
 
     @property
     def is_production(self) -> bool:

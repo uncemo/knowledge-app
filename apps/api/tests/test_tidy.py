@@ -83,16 +83,20 @@ async def test_a_question_i_already_said_no_to_is_not_asked_again(client, add, s
     assert (await client.get("/suggestions", params={"kind": "duplicate"})).json() == []
 
 
-async def test_saying_yes_to_the_agent_merges_what_tidying_found(client, add, suggester, brain):
+async def test_what_tidying_found_is_merged_with_a_tap_in_suggestions_not_by_chat(client, add, suggester, brain):
     await build(add)
     suggester.tidy_script = problems
     await client.post("/agent/tidy")
 
-    brain.steps = [[use("confirm", action="A1")], say("Merged the two Zeds.")]
+    # A "yes" in chat does not reach merges found in the background (nothing it read can fake one).
+    brain.steps = [[use("confirm", action="A1")], say("ok")]
     out = (await client.post("/agent", json={"message": "yes, they are the same Zed"})).json()
+    assert "Waiting for a yes:\n(nothing)" in brain.calls[0][0]
+    assert out["did"] == []
 
-    assert 'A1: Is "Zed Okafor" the same as "Zed"?' in brain.calls[0][0]
-    assert out["did"] == ['Merged: Is "Zed Okafor" the same as "Zed"']
+    # Accepting it in Suggestions merges.
+    [waiting] = (await client.get("/suggestions", params={"kind": "duplicate"})).json()
+    assert (await client.post(f"/suggestions/{waiting['id']}/accept")).status_code == 200
     [zed] = (await client.get("/things", params={"q": "zed"})).json()
     assert zed["name"] == "Zed" and zed["aliases"] == ["Zed Okafor"]
 
