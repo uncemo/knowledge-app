@@ -8,6 +8,9 @@
       "autoIncrement": true,
       "ios": {
         "resourceClass": "default"
+      },
+      "env": {
+        "EXPO_PUBLIC_SERVER_URL": "https://api-production-07bc0772.up.railway.app"
       }
     }
   },
