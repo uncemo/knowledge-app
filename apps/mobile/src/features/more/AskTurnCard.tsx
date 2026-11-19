@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import type { AskOut } from '@/src/api';
-import { Card, ChipRow, CitedSegments, Dots, Icon, OwnerBubble, SourceChip, Text, ThingChip } from '@/src/components/ui';
+import { Button, Card, ChipRow, CitedSegments, Dots, Icon, OwnerBubble, SourceChip, Text, ThingChip } from '@/src/components/ui';
 import { hostOf, openUrl, parseCitations, useReduceMotion, withoutDays } from '@/src/lib';
 import { useTheme } from '@/src/theme';
 import type { AskTurn } from './askSession';
@@ -10,7 +10,7 @@ const STILL_WORKING_MS = 10_000;
 const MAX_THINGS = 8;
 
 /** One question and its answer (DESIGN.md 4.8). */
-export function AskTurnCard({ turn }: { turn: AskTurn }) {
+export function AskTurnCard({ turn, onRetry }: { turn: AskTurn; onRetry?: () => void }) {
   const t = useTheme();
   const reduce = useReduceMotion();
   const [anim] = useState(() => new Animated.Value(0));
@@ -38,11 +38,14 @@ export function AskTurnCard({ turn }: { turn: AskTurn }) {
       />
       {turn.status === 'waiting' ? <Waiting startedAt={turn.startedAt} /> : null}
       {turn.status === 'failed' ? (
-        <View style={styles.failed} accessibilityLiveRegion="polite">
-          <Icon name="alert-circle-outline" size={18} color={t.colors.warning} />
-          <Text variant="subhead" tone="muted" style={styles.flex}>
-            {turn.message}
-          </Text>
+        <View style={styles.failedWrap}>
+          <View style={styles.failed} accessibilityLiveRegion="polite">
+            <Icon name="alert-circle-outline" size={18} color={t.colors.danger} />
+            <Text variant="subhead" tone="danger" style={styles.flex}>
+              {turn.message}
+            </Text>
+          </View>
+          {onRetry ? <Button label="Try again" icon="refresh" variant="secondary" size="sm" onPress={onRetry} /> : null}
         </View>
       ) : null}
       {turn.status === 'answered' ? <Answer out={turn.out} /> : null}
@@ -158,6 +161,7 @@ function Answer({ out }: { out: AskOut }) {
 const styles = StyleSheet.create({
   webTag: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   waiting: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 24 },
+  failedWrap: { gap: 10 },
   failed: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   answer: { gap: 14 },
   webBlock: { gap: 6 },

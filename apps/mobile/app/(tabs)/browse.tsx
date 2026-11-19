@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet, View } from 'react-native';
+import { router } from 'expo-router';
 import type { ThingSummary } from '@/src/api/types';
 import {
   EmptyState,
@@ -99,7 +100,14 @@ export default function BrowseScreen() {
   let empty: React.ReactNode = null;
   if (nothing) {
     if (searching)
-      empty = <EmptyState icon="search-outline" title={`Nothing called "${q}".`} body="Try a shorter name, or ask on the Ask tab." />;
+      empty = (
+        <EmptyState
+          icon="search-outline"
+          title={`Nothing called "${q}".`}
+          body="Try a shorter name, or ask on the Ask tab."
+          action={{ label: 'Ask instead', icon: 'chatbubble-ellipses-outline', onPress: () => router.navigate('/ask') }}
+        />
+      );
     else if (filter === 'main')
       empty = <EmptyState icon="search-outline" title="Nothing here yet" body="Pages appear as you add notes on Home." />;
     else empty = <EmptyState icon="search-outline" title={emptyFilterText(filter)} />;

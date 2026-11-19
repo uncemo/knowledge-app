@@ -38,13 +38,13 @@ export function applyHealth(health: { ai?: unknown } | null | undefined): void {
   if (health && typeof health.ai === 'boolean') setAiUnavailable(!health.ai);
 }
 
-/** `true` when the assistant is known to be not set up. Show the AI banner then. */
+/** `true` when the assistant is known to be not set up. Show the assistant banner then. */
 export function useAiStatus(): { unavailable: boolean } {
   return { unavailable: store.use() };
 }
 
 /** Exact copy for the banner (DESIGN.md 4). */
-export const AI_OFF_TEXT = "Notes can't be filed yet: the AI isn't set up on your server.";
+export const AI_OFF_TEXT = "The assistant isn't set up on your server yet.";
 
 /** A note waiting longer than this is not "about to be filed": the assistant is not getting to it. */
 export const LONG_WAIT_MS = 10 * 60_000;

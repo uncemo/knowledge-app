@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { setAiUnavailable } from '@/src/lib/aiStatus';
 import { setOffline } from '@/src/lib/network';
-import { currentToken, getSession } from '@/src/storage/session';
+import { currentToken, getSession, renewAccount, SessionOffline } from '@/src/storage/session';
 import { ApiError } from './errors';
 import type { UploadFile } from './types';
 
@@ -67,6 +67,25 @@ export function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+/** The same, renewing a sign-in first if it ran out (file downloads). */
+export async function freshAuthHeaders(path: string): Promise<Record<string, string>> {
+  const token = await tokenFor(path);
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/** currentToken(), reporting a failed renewal as "offline" rather than "signed out". */
+async function tokenFor(path: string): Promise<string | null> {
+  try {
+    return await currentToken();
+  } catch (err) {
+    if (err instanceof SessionOffline) {
+      setOffline(true);
+      throw new ApiError({ status: 0, path, message: 'Network request failed' });
+    }
+    throw err;
+  }
+}
+
 /** The URL of an entry's original file. Load it only with authHeaders() (never bare). */
 export function fileUrl(entryId: string): string {
   const { server } = getSession();
@@ -92,10 +111,10 @@ async function readDetail(res: Response): Promise<{ detail: string | null; raw: 
  * One request to the server. Resolves with the parsed JSON body; throws ApiError otherwise.
  * A 401 (unless skipAuthHandler) clears the token and sends the owner to Setup.
  */
-export async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+export async function request<T>(path: string, opts: RequestOptions = {}, renewed = false): Promise<T> {
   const session = getSession();
   const server = opts.server ?? session.server;
-  const token = opts.token !== undefined ? opts.token : await currentToken();
+  const token = opts.noAuth ? null : opts.token !== undefined ? opts.token : await tokenFor(path);
   if (!server) throw new ApiError({ status: 0, path, message: 'No server address set' });
   // Signed out: do not send a request that can only be refused. The root layout is already
   // on its way to Setup.
@@ -154,7 +173,17 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
     // A validation array means the app sent the wrong shape. Never shown; logged.
     console.warn(`[api] ${opts.method ?? 'GET'} ${path} rejected`, raw);
   }
-  if (res.status === 401 && !opts.skipAuthHandler && !opts.noAuth) unauthorizedHandler?.();
+  if (res.status === 401 && !opts.skipAuthHandler && !opts.noAuth) {
+    // A sign-in's token can be refused just as it runs out (or the phone's clock is off): renew
+    // once and try again before signing the owner out. A token that was already replaced by a
+    // newer sign-in says nothing about the current one.
+    if (opts.token === undefined && !renewed && token) {
+      const next = await renewAccount(token).catch(() => null);
+      if (next) return request<T>(path, opts, true);
+      if (getSession().token && getSession().token !== token) throw new ApiError({ status: 401, detail, rawDetail: raw, path });
+    }
+    unauthorizedHandler?.();
+  }
   throw new ApiError({ status: res.status, detail, rawDetail: raw, path });
 }
 
@@ -190,7 +219,7 @@ export async function fetchFileObjectUrl(entryId: string, signal?: AbortSignal):
   try {
     let res: Response;
     try {
-      res = await fetch(fileUrl(entryId), { headers: authHeaders(), signal: controller.signal });
+      res = await fetch(fileUrl(entryId), { headers: await freshAuthHeaders(path), signal: controller.signal });
     } catch (err) {
       // The screen closed while loading: not a network problem.
       if (signal?.aborted) throw err;

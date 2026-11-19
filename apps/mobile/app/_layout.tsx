@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { AppState, Platform, View, type AppStateStatus } from 'react-native';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useRouter, useSegments, type Theme as NavTheme } from 'expo-router';
+import { Directory, Paths } from 'expo-file-system';
+import { Image } from 'expo-image';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -11,6 +13,7 @@ import { api } from '@/src/api/endpoints';
 import { queryDefaults } from '@/src/api/hooks';
 import { IconButton, ToastProvider } from '@/src/components/ui';
 import { applyHealth, loadAiStatus } from '@/src/lib/aiStatus';
+import { kvDelete } from '@/src/storage';
 import { loadSession, onSignOut, rejectToken, useSession } from '@/src/storage/session';
 import { useTheme } from '@/src/theme';
 
@@ -37,16 +40,25 @@ function Gate() {
   const t = useTheme();
   const router = useRouter();
   const segments = useSegments();
-  const { loaded, token } = useSession();
-  useAiHealthCheck(loaded && !!token);
+  const { loaded, token, confirmed } = useSession();
+  const signedIn = !!token && confirmed;
+  useAiHealthCheck(loaded && signedIn);
 
   useEffect(() => {
     if (!loaded) return;
     void SplashScreen.hideAsync().catch(() => {});
-    // /auth finishes a sign-in by itself; do not send it to Setup halfway.
-    const onSetup = segments[0] === 'setup' || (segments[0] as string) === 'auth';
-    if (!token && !onSetup) router.replace('/setup');
-  }, [loaded, token, segments, router]);
+    const here = segments[0] as string | undefined;
+    // /auth finishes a sign-in by itself (and leaves on its own); don't move it halfway.
+    if (here === 'auth') return;
+    if (!signedIn && here !== 'setup') {
+      // Drop the screens of the old session too, so signing back in doesn't stack a second set of tabs.
+      if (router.canDismiss()) router.dismissAll();
+      router.replace('/setup');
+    } else if (signedIn && here === 'setup') {
+      // Signed in (here, or the session came back after an offline start): open the app.
+      router.replace('/');
+    }
+  }, [loaded, signedIn, segments, router]);
 
   if (!loaded) return <View style={{ flex: 1, backgroundColor: t.colors.bg }} />;
 
@@ -108,6 +120,23 @@ function useAiHealthCheck(enabled: boolean) {
   }, [enabled]);
 }
 
+/**
+ * After signing out, nothing of that account stays on the phone: the map's saved layout and
+ * camera, downloaded files, and cached photos.
+ */
+async function forgetDeviceCopies() {
+  await Promise.all(
+    ['map.snapshot.v4', 'map.camera.v4'].map((key) => kvDelete(key).catch(() => undefined)),
+  );
+  try {
+    const dir = new Directory(Paths.cache, 'files');
+    if (dir.exists) dir.delete();
+  } catch {
+    // Nothing there.
+  }
+  await Promise.all([Image.clearDiskCache().catch(() => false), Image.clearMemoryCache().catch(() => false)]);
+}
+
 export default function RootLayout() {
   const t = useTheme();
   const [queryClient] = useState(makeQueryClient);
@@ -120,11 +149,12 @@ export default function RootLayout() {
 
   // A 401 anywhere: forget the token (keep the address and drafts), go to Setup.
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      void rejectToken();
-      router.replace('/setup');
+    // The Gate moves to Setup once the token is gone.
+    setUnauthorizedHandler(() => void rejectToken());
+    const off = onSignOut(() => {
+      queryClient.clear();
+      void forgetDeviceCopies();
     });
-    const off = onSignOut(() => queryClient.clear());
     return () => {
       setUnauthorizedHandler(null);
       off();

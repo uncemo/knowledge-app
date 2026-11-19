@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { EntryDetail, EntryOut } from '@/src/api/types';
 import { formatTime } from '@/src/lib/dates';
-import { entryKindOf, withoutDays } from '@/src/lib/kinds';
+import { entryKindOf, STATUS_LABELS, withoutDays } from '@/src/lib/kinds';
 import { openEntry } from '@/src/lib/nav';
 import { hostOf } from '@/src/lib/text';
 import { useTheme } from '@/src/theme';
@@ -58,7 +58,7 @@ export function EntryRow({ entry, compact, onPress, separator = !compact, maxChi
       <Pressable
         onPress={onPress ?? (() => openEntry(entry.id))}
         accessibilityRole="button"
-        accessibilityLabel={`${k.label}: ${preview.slice(0, 120)}. ${date}.`}
+        accessibilityLabel={`${k.label}: ${preview.slice(0, 120)}. ${date}. ${STATUS_LABELS[entry.status] ?? entry.status}.`}
         accessibilityHint="Opens the note"
         style={({ pressed }) => [styles.row, pressed ? { opacity: 0.6 } : null]}
       >

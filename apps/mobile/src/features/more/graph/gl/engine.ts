@@ -139,12 +139,17 @@ void main() {
 /**
  * Lines drawn as thin strips of two triangles each, widened on screen in the shader (GL lines
  * are 1 px everywhere and very slow on some GPUs). `aOther` is the line's other end; `aSide`
- * which edge of the strip this corner is on.
+ * which edge of the strip this corner is on. Colour = uBase + uTint * aShade: for the map's lines
+ * uBase is the background, uTint the line colour's step from it (times the opacity, lower while
+ * focused or filtered) and aShade how much of that a line keeps (long lines fade), so focus,
+ * filter and theme only change uniforms.
  */
 const LINE_VERT = /* glsl */ `
 attribute vec3 aOther;
 attribute float aSide;
-attribute vec3 aColor;
+attribute float aShade;
+uniform vec3 uBase;
+uniform vec3 uTint;
 uniform vec2 uRes;
 uniform float uWidth;
 uniform float uPr;
@@ -165,7 +170,7 @@ void main() {
   vec2 normal = vec2(-dir.y, dir.x);
   a.xy += normal * aSide * uWidth * uPr * 2.0 / uRes * a.w; // pixels to clip space
   gl_Position = a;
-  vColor = aColor;
+  vColor = uBase + uTint * aShade;
   vDepth = a.w;
 }`;
 
@@ -184,6 +189,8 @@ function lineMaterial(widthPt: number) {
     vertexShader: LINE_VERT,
     fragmentShader: LINE_FRAG,
     uniforms: {
+      uBase: { value: new THREE.Vector3(0, 0, 0) },
+      uTint: { value: new THREE.Vector3(0, 0, 0) },
       uRes: { value: new THREE.Vector2(1, 1) },
       uWidth: { value: widthPt },
       uPr: { value: 1 },
@@ -195,42 +202,117 @@ function lineMaterial(widthPt: number) {
   });
 }
 
-/** Strips for line segments: `ends` holds 6 numbers (two points) per line, `cols` 3 per line. */
-function stripGeometry(ends: Float32Array, cols: Float32Array) {
-  const n = ends.length / 6;
-  const position = new Float32Array(n * 12);
-  const other = new Float32Array(n * 12);
+/**
+ * Strips for `n` line segments: the sides and triangles, which never change. Where the ends are,
+ * and the shades, are written by `fillStrips` (again in place when the pages move).
+ */
+function stripGeometry(n: number) {
   const side = new Float32Array(n * 4);
-  const color = new Float32Array(n * 12);
   const index = n * 4 <= 65536 ? new Uint16Array(n * 6) : new Uint32Array(n * 6);
   for (let k = 0; k < n; k++) {
-    const e = k * 6;
-    for (let v = 0; v < 4; v++) {
-      const atStart = v < 2;
-      const o = (k * 4 + v) * 3;
-      const from = atStart ? e : e + 3;
-      const to = atStart ? e + 3 : e;
-      position[o] = ends[from];
-      position[o + 1] = ends[from + 1];
-      position[o + 2] = ends[from + 2];
-      other[o] = ends[to];
-      other[o + 1] = ends[to + 1];
-      other[o + 2] = ends[to + 2];
-      // Seen from the far end the strip's direction flips, so its sides do too.
-      side[k * 4 + v] = (v % 2 === 0 ? 0.5 : -0.5) * (atStart ? 1 : -1);
-      color[o] = cols[k * 3];
-      color[o + 1] = cols[k * 3 + 1];
-      color[o + 2] = cols[k * 3 + 2];
-    }
+    // Seen from the far end the strip's direction flips, so its sides do too.
+    side[k * 4] = 0.5;
+    side[k * 4 + 1] = -0.5;
+    side[k * 4 + 2] = -0.5;
+    side[k * 4 + 3] = 0.5;
     const b = k * 4;
-    index.set([b, b + 1, b + 2, b + 1, b + 3, b + 2], k * 6);
+    const o = k * 6;
+    index[o] = b;
+    index[o + 1] = b + 1;
+    index[o + 2] = b + 2;
+    index[o + 3] = b + 1;
+    index[o + 4] = b + 3;
+    index[o + 5] = b + 2;
   }
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
-  geo.setAttribute('aOther', new THREE.BufferAttribute(other, 3));
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 12), 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aOther', new THREE.BufferAttribute(new Float32Array(n * 12), 3).setUsage(THREE.DynamicDrawUsage));
   geo.setAttribute('aSide', new THREE.BufferAttribute(side, 1));
-  geo.setAttribute('aColor', new THREE.BufferAttribute(color, 3));
+  geo.setAttribute('aShade', new THREE.BufferAttribute(new Float32Array(n * 4), 1).setUsage(THREE.DynamicDrawUsage));
   geo.setIndex(new THREE.BufferAttribute(index, 1));
+  return geo;
+}
+
+/**
+ * Write the ends of lines `list` (indexes into `edges`) into a strip geometry made for them, and
+ * their shades: with `fade`, lines longer than LINE_SHORT keep less of their colour (between
+ * groups, so neighbourhoods stay readable), down to 1 - LONG_LINE_FADE past LINE_LONG.
+ */
+function fillStrips(
+  geo: THREE.BufferGeometry,
+  list: ArrayLike<number>,
+  edges: MapScene['graph']['edges'],
+  x: Float32Array,
+  y: Float32Array,
+  z: Float32Array,
+  fade: boolean,
+) {
+  const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+  const otherAttr = geo.getAttribute('aOther') as THREE.BufferAttribute;
+  const shadeAttr = geo.getAttribute('aShade') as THREE.BufferAttribute;
+  const position = posAttr.array as Float32Array;
+  const other = otherAttr.array as Float32Array;
+  const shade = shadeAttr.array as Float32Array;
+  for (let k = 0; k < list.length; k++) {
+    const e = edges[list[k]];
+    const ax = x[e.s];
+    const ay = y[e.s];
+    const az = z[e.s];
+    const bx = x[e.t];
+    const by = y[e.t];
+    const bz = z[e.t];
+    const o = k * 12;
+    // Corners 0 and 1 at the start (the other end is the end), 2 and 3 at the end.
+    position[o] = ax;
+    position[o + 1] = ay;
+    position[o + 2] = az;
+    position[o + 3] = ax;
+    position[o + 4] = ay;
+    position[o + 5] = az;
+    position[o + 6] = bx;
+    position[o + 7] = by;
+    position[o + 8] = bz;
+    position[o + 9] = bx;
+    position[o + 10] = by;
+    position[o + 11] = bz;
+    other[o] = bx;
+    other[o + 1] = by;
+    other[o + 2] = bz;
+    other[o + 3] = bx;
+    other[o + 4] = by;
+    other[o + 5] = bz;
+    other[o + 6] = ax;
+    other[o + 7] = ay;
+    other[o + 8] = az;
+    other[o + 9] = ax;
+    other[o + 10] = ay;
+    other[o + 11] = az;
+    let a = 1;
+    if (fade) {
+      const len = Math.hypot(bx - ax, by - ay, bz - az);
+      const f = clamp((len - LINE_SHORT) / (LINE_LONG - LINE_SHORT), 0, 1);
+      a = 1 - LONG_LINE_FADE * f * f * (3 - 2 * f);
+    }
+    shade[k * 4] = a;
+    shade[k * 4 + 1] = a;
+    shade[k * 4 + 2] = a;
+    shade[k * 4 + 3] = a;
+  }
+  posAttr.needsUpdate = true;
+  otherAttr.needsUpdate = true;
+  shadeAttr.needsUpdate = true;
+}
+
+/** The same geometry with new attribute objects over the same arrays: three.js makes new GL buffers for them. */
+function freshGeometry(old: THREE.BufferGeometry) {
+  const geo = new THREE.BufferGeometry();
+  for (const name of Object.keys(old.attributes)) {
+    const a = old.getAttribute(name) as THREE.BufferAttribute;
+    geo.setAttribute(name, new THREE.BufferAttribute(a.array, a.itemSize).setUsage(a.usage));
+  }
+  const index = old.getIndex();
+  if (index) geo.setIndex(new THREE.BufferAttribute(index.array, 1));
+  old.dispose();
   return geo;
 }
 
@@ -317,6 +399,7 @@ export class MapEngine {
   private islandCount = new Int32Array(0);
   /** The names on screen now (x0, y0, x1, y1, what: page index or -1 - island), for taps. */
   private nameRects: number[] = [];
+  private readonly viewProj = new THREE.Matrix4();
 
   // ---- names
   private readonly labelGeo = new THREE.PlaneGeometry(1, 1);
@@ -337,7 +420,19 @@ export class MapEngine {
    * the lines while the map moves, show them again once it rests, and do not turn on its own.
    */
   lightMotion = false;
-  private dirty = true;
+  /**
+   * Called whenever the map needs drawing again (camera, scene, focus, fades...): the owner runs
+   * its frame loop only while there is something to draw, and restarts it from here.
+   */
+  onWake: (() => void) | null = null;
+  private needsDraw = true;
+  private get dirty() {
+    return this.needsDraw;
+  }
+  private set dirty(v: boolean) {
+    this.needsDraw = v;
+    if (v) this.onWake?.();
+  }
   private drawUntil = 0;
   private lastFrame = 0;
   /** Last time the camera moved (ms); the screen saves the camera once it has rested. */
@@ -399,7 +494,7 @@ export class MapEngine {
     this.scene3.fog = new THREE.Fog(bg, 100, 1000);
     this.clearLabels();
     this.paint();
-    if (this.data && this.lines) this.buildLines();
+    this.tintLines();
     this.dirty = true;
   }
 
@@ -416,6 +511,7 @@ export class MapEngine {
     const prevGraph = this.data?.graph;
     this.data = s;
     this.sceneNo++;
+    this.pageKeys = [];
     const n = s.graph.nodes.length;
     const newData = prevGraph !== s.graph;
     if (!sameGraph || !this.bubbles) {
@@ -425,7 +521,7 @@ export class MapEngine {
       // Same pages and lines, maybe new names or tags: name the islands again.
       if (newData) this.findIslands();
       this.place();
-      this.buildLines();
+      this.buildLines(); // in place, unless the lines themselves changed
     }
     if (this.sx.length !== n) {
       this.sx = new Float32Array(n);
@@ -503,6 +599,7 @@ export class MapEngine {
   }
 
   private countIslands() {
+    this.islandKeys = []; // their name sizes follow these counts
     this.islandCount = new Int32Array(this.islands.length);
     this.islands.forEach((isl, g) => {
       let c = 0;
@@ -520,7 +617,7 @@ export class MapEngine {
     if (!this.data || !this.bubbles) return;
     this.countIslands();
     this.paint();
-    this.buildLines();
+    this.tintLines();
     this.dirty = true;
   }
 
@@ -604,46 +701,62 @@ export class MapEngine {
     this.dirty = true;
   }
 
+  /** The lines drawn (indexes into the graph's lines), and the graph they were picked from. */
+  private lineList = new Int32Array(0);
+  private lineGraph: MapScene['graph'] | null = null;
+
+  /**
+   * The map's lines where the pages are now. The strips are made again only when the lines
+   * themselves change; when only the pages moved (a settling scene), the same buffers are
+   * rewritten. Their colours are uniforms (`tintLines`).
+   */
   private buildLines() {
     const s = this.data!;
-    const { edges, nodes } = s.graph;
-    // Lines to You and the Assistant join almost everything: shown only when one of them is in focus.
-    const hub = (i: number) => nodes[i].is_self || nodes[i].is_agent;
-    const shown = edges.filter((e) => !hub(e.s) && !hub(e.t));
-    // Colours mixed with the background beforehand (no blending), and long lines (between
-    // groups) fade further, so neighbourhoods stay readable.
+    let remake = !this.lines;
+    if (this.lineGraph !== s.graph) {
+      const { edges, nodes } = s.graph;
+      // Lines to You and the Assistant join almost everything: shown only when one of them is in focus.
+      const hub = (i: number) => nodes[i].is_self || nodes[i].is_agent;
+      const list: number[] = [];
+      for (let k = 0; k < edges.length; k++) if (!hub(edges[k].s) && !hub(edges[k].t)) list.push(k);
+      const prev = this.lineList;
+      if (list.length !== prev.length || list.some((v, k) => v !== prev[k])) {
+        this.lineList = Int32Array.from(list);
+        remake = true;
+      }
+      this.lineGraph = s.graph;
+    }
+    if (remake) {
+      if (this.lines) {
+        this.scene3.remove(this.lines);
+        this.lines.geometry.dispose();
+      }
+      this.lines = new THREE.Mesh(stripGeometry(this.lineList.length), this.lineMat);
+      this.lines.frustumCulled = false;
+      this.lines.renderOrder = 0; // under the bubbles
+      this.scene3.add(this.lines);
+    }
+    fillStrips(this.lines!.geometry, this.lineList, s.graph.edges, s.x, s.y, s.z, true);
+    this.buildFocusLines();
+    this.tintLines();
+  }
+
+  /**
+   * Line colours, mixed with the background beforehand (no blending): fainter while focused or
+   * filtered. The focus lines are the accent colour.
+   */
+  private tintLines() {
     const bg = srgb(this.colors.bg);
     const line = srgb(this.colors.line);
     const strength = this.focus >= 0 || this.filter ? LINE_OPACITY_FOCUS : LINE_OPACITY;
-    const mix = (a: number[], b: number[], t: number) => a.map((v, k) => v + (b[k] - v) * t);
-    const near = mix(line, bg, 1 - strength);
-    const far = mix(near, bg, LONG_LINE_FADE);
-    const ends = new Float32Array(shown.length * 6);
-    const cols = new Float32Array(shown.length * 3);
-    shown.forEach((e, k) => {
-      const o = k * 6;
-      ends[o] = s.x[e.s];
-      ends[o + 1] = s.y[e.s];
-      ends[o + 2] = s.z[e.s];
-      ends[o + 3] = s.x[e.t];
-      ends[o + 4] = s.y[e.t];
-      ends[o + 5] = s.z[e.t];
-      const len = Math.hypot(ends[o + 3] - ends[o], ends[o + 4] - ends[o + 1], ends[o + 5] - ends[o + 2]);
-      const f = clamp((len - LINE_SHORT) / (LINE_LONG - LINE_SHORT), 0, 1);
-      const c = mix(near, far, f * f * (3 - 2 * f));
-      cols[k * 3] = c[0];
-      cols[k * 3 + 1] = c[1];
-      cols[k * 3 + 2] = c[2];
-    });
-    if (this.lines) {
-      this.scene3.remove(this.lines);
-      this.lines.geometry.dispose();
-    }
-    this.lines = new THREE.Mesh(stripGeometry(ends, cols), this.lineMat);
-    this.lines.frustumCulled = false;
-    this.lines.renderOrder = 0; // under the bubbles
-    this.scene3.add(this.lines);
-    this.buildFocusLines();
+    const u = this.lineMat.uniforms;
+    (u.uBase.value as THREE.Vector3).set(bg[0], bg[1], bg[2]);
+    (u.uTint.value as THREE.Vector3).set((line[0] - bg[0]) * strength, (line[1] - bg[1]) * strength, (line[2] - bg[2]) * strength);
+    const accent = srgb(this.colors.accent);
+    const f = this.focusLineMat.uniforms;
+    (f.uBase.value as THREE.Vector3).set(accent[0], accent[1], accent[2]);
+    (f.uTint.value as THREE.Vector3).set(0, 0, 0);
+    this.dirty = true;
   }
 
   private buildFocusLines() {
@@ -655,21 +768,9 @@ export class MapEngine {
     const s = this.data;
     if (!s || this.focus < 0) return;
     const list = s.graph.adj[this.focus] ?? [];
-    const ends = new Float32Array(list.length * 6);
-    const cols = new Float32Array(list.length * 3);
-    const accent = srgb(this.colors.accent);
-    list.forEach((ei, k) => {
-      const e = s.graph.edges[ei];
-      const o = k * 6;
-      ends[o] = s.x[e.s];
-      ends[o + 1] = s.y[e.s];
-      ends[o + 2] = s.z[e.s];
-      ends[o + 3] = s.x[e.t];
-      ends[o + 4] = s.y[e.t];
-      ends[o + 5] = s.z[e.t];
-      cols.set(accent, k * 3);
-    });
-    this.focusLines = new THREE.Mesh(stripGeometry(ends, cols), this.focusLineMat);
+    const geo = stripGeometry(list.length);
+    fillStrips(geo, list, s.graph.edges, s.x, s.y, s.z, false);
+    this.focusLines = new THREE.Mesh(geo, this.focusLineMat);
     this.focusLines.frustumCulled = false;
     this.focusLines.renderOrder = 1;
     this.scene3.add(this.focusLines);
@@ -689,20 +790,46 @@ export class MapEngine {
     if (s && this.bubbles) {
       this.place();
       this.paint();
-      this.buildLines(); // fainter while focused; also makes the focus lines
+      this.buildFocusLines();
+      this.tintLines(); // the map's lines are fainter while focused
     }
     this.dirty = true;
   }
 
   // ------------------------------------------------------------------ camera
 
-  private bounds() {
+  /**
+   * The map's centre, and its spread across (rh) and up (rv): what a fit needs whatever the tilt.
+   * Sorting every page is not cheap on a big map, so it is worked out once per scene; a fit or a
+   * pinch is then only trigonometry.
+   */
+  private extentOf = { sceneNo: -1, cx: 0, cy: 0, cz: 0, rh: 60, rv: 30 };
+  private extent() {
+    if (this.extentOf.sceneNo === this.sceneNo) return this.extentOf;
     const s = this.data;
-    if (!s || !s.graph.nodes.length) return { cx: 0, cy: 0, cz: 0, radius: 200 };
-    const nodes = s.graph.nodes;
-    // Pages with no lines sit on an outer shell; the fit is about the connected map.
-    const connected = nodes.some((n) => n.degree > 0);
-    return boundsOf(s.x, s.y, s.z, (i) => nodes[i].r, connected ? (i) => nodes[i].degree > 0 : undefined);
+    const out = { sceneNo: this.sceneNo, cx: 0, cy: 0, cz: 0, rh: 60, rv: 30 };
+    if (s && s.graph.nodes.length) {
+      const nodes = s.graph.nodes;
+      // Pages with no lines sit on an outer shell; the fit is about the connected map.
+      const connected = nodes.some((n) => n.degree > 0);
+      const b = boundsOf(s.x, s.y, s.z, (i) => nodes[i].r, connected ? (i) => nodes[i].degree > 0 : undefined);
+      // The map is wide and flat: fit its width, and its depth as seen at the camera's tilt.
+      const xs: number[] = [];
+      const ys: number[] = [];
+      for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i].degree === 0) continue;
+        xs.push(Math.hypot(s.x[i] - b.cx, s.z[i] - b.cz));
+        ys.push(Math.abs(s.y[i] - b.cy));
+      }
+      const p = (a: number[]) => (a.length ? a.sort((u, v) => u - v)[Math.floor(a.length * 0.96)] : 0);
+      out.cx = b.cx;
+      out.cy = b.cy;
+      out.cz = b.cz;
+      out.rh = Math.max(60, p(xs) + 20);
+      out.rv = Math.max(30, p(ys) + 20);
+    }
+    this.extentOf = out;
+    return out;
   }
 
   private clearHeight() {
@@ -711,23 +838,8 @@ export class MapEngine {
 
   /** The whole map in the clear area, at the default tilt unless `keepTilt`. */
   fitCamera(keepTilt = false): MapCamera {
-    const b = this.bounds();
-    // The map is wide and flat: fit its width, and its depth as seen at this tilt.
-    const s = this.data;
-    let rh = 60;
-    let rv = 30;
-    if (s) {
-      const xs: number[] = [];
-      const ys: number[] = [];
-      s.graph.nodes.forEach((n, i) => {
-        if (n.degree === 0) return;
-        xs.push(Math.hypot(s.x[i] - b.cx, s.z[i] - b.cz));
-        ys.push(Math.abs(s.y[i] - b.cy));
-      });
-      const p = (a: number[]) => (a.length ? a.sort((u, v) => u - v)[Math.floor(a.length * 0.96)] : 0);
-      rh = Math.max(60, p(xs) + 20);
-      rv = Math.max(30, p(ys) + 20);
-    }
+    const b = this.extent();
+    const { rh, rv } = b;
     const pitch = keepTilt ? this.cam.pitch : PITCH_DEFAULT;
     const halfH = rh * Math.abs(Math.sin(pitch)) + rv * Math.cos(pitch);
     const vt = Math.tan(((FOV / 2) * Math.PI) / 180);
@@ -739,14 +851,21 @@ export class MapEngine {
     return { tx: b.cx, ty: b.cy, tz: b.cz, dist, yaw: this.cam.yaw, pitch };
   }
 
-  /** Distance at which the whole map fits, remembered per graph and size (the fit is not cheap). */
-  private fitCache = { key: '', dist: 1 };
+  /** Distance at which the whole map fits, remembered per scene and size (asked every frame). */
+  private readonly fitCache = { sceneNo: -1, w: 0, h: 0, top: 0, bottom: 0, dist: 1 };
   /** Counts scenes handed over (positions may change with each). */
   private sceneNo = 0;
   private fitDist() {
-    const key = `${this.sceneNo}|${this.w}|${this.h}|${this.insets.top}|${this.insets.bottom}`;
-    if (this.fitCache.key !== key) this.fitCache = { key, dist: this.fitCamera().dist };
-    return this.fitCache.dist;
+    const c = this.fitCache;
+    if (c.sceneNo !== this.sceneNo || c.w !== this.w || c.h !== this.h || c.top !== this.insets.top || c.bottom !== this.insets.bottom) {
+      c.sceneNo = this.sceneNo;
+      c.w = this.w;
+      c.h = this.h;
+      c.top = this.insets.top;
+      c.bottom = this.insets.bottom;
+      c.dist = this.fitCamera().dist;
+    }
+    return c.dist;
   }
 
   private maxDist() {
@@ -841,7 +960,13 @@ export class MapEngine {
   /** Make every GPU object again (buffers, names) for the current scene. */
   rebuild() {
     this.clearLabels();
-    if (this.data) this.build();
+    if (this.data && this.bubbles && this.lines) {
+      // Only the GPU side is lost: new buffers from the arrays already filled (islands, places,
+      // colours and lines are all still right).
+      this.bubbles.geometry = freshGeometry(this.bubbles.geometry);
+      this.lines.geometry = freshGeometry(this.lines.geometry);
+      if (this.focusLines) this.focusLines.geometry = freshGeometry(this.focusLines.geometry);
+    } else if (this.data) this.build();
     this.dirty = true;
   }
 
@@ -853,6 +978,12 @@ export class MapEngine {
 
   isMoving() {
     return !!this.fly || Math.abs(this.vel.yaw) > 0.002 || Math.abs(this.vel.pitch) > 0.002;
+  }
+
+  /** Is there anything to draw on the next frame? False at rest: the frame loop may stop. */
+  wantsFrame(t = now()) {
+    const spinning = !this.touched && !this.lightMotion && !!this.data && this.data.graph.nodes.length > 1;
+    return this.needsDraw || t < this.drawUntil || this.isMoving() || spinning;
   }
 
   // ------------------------------------------------------------------ frame
@@ -932,7 +1063,7 @@ export class MapEngine {
   private project() {
     const s = this.data;
     if (!s) return;
-    const vp = new THREE.Matrix4().multiplyMatrices(this.camera3.projectionMatrix, this.camera3.matrixWorldInverse);
+    const vp = this.viewProj.multiplyMatrices(this.camera3.projectionMatrix, this.camera3.matrixWorldInverse);
     const e = vp.elements;
     const f = this.camera3.projectionMatrix.elements[5] * (this.h / 2);
     const n = s.graph.nodes.length;
@@ -1063,6 +1194,39 @@ export class MapEngine {
     return { mesh, node: -1, key: '', alpha: 0, want: false };
   }
 
+  // Kept between frames so choosing names allocates nothing per frame (it runs every frame in motion).
+  /** Candidates (a page index, or -1 - island), their scores, and their order (best first). */
+  private candK = new Int32Array(64);
+  private candS = new Float64Array(64);
+  private candOrder = new Int32Array(64);
+  private readonly byScore = (a: number, b: number) => this.candS[b] - this.candS[a] || a - b;
+  private readonly placed: number[] = [];
+  /** The chosen names, one per name key (the last chosen wins, as with a Map), in first-chosen order. */
+  private readonly wantKeys: string[] = [];
+  private readonly wantK: number[] = [];
+  private readonly wantTaken: boolean[] = [];
+  private readonly budget = { left: 0 };
+  private readonly res = new THREE.Vector2(1, 1);
+
+  private addCand(m: number, k: number, sc: number) {
+    if (m >= this.candK.length) {
+      const grow = this.candK.length * 2;
+      const k2 = new Int32Array(grow);
+      k2.set(this.candK);
+      const s2 = new Float64Array(grow);
+      s2.set(this.candS);
+      this.candK = k2;
+      this.candS = s2;
+      this.candOrder = new Int32Array(grow);
+    }
+    this.candK[m] = k;
+    this.candS[m] = sc;
+  }
+
+  private onScreen(x: number, y: number) {
+    return x >= -40 && x <= this.w + 40 && y >= this.insets.top - 10 && y <= this.h - this.insets.bottom + 10;
+  }
+
   /**
    * Choose the names to show, give them textures, fade and pop them in and out. True while
    * fading. Far away: island names; closer: an island's pages, best connected first; up close:
@@ -1073,34 +1237,24 @@ export class MapEngine {
     if (!s) return false;
     const nodes = s.graph.nodes;
     const n = nodes.length;
-    const W = this.w;
-    const H = this.h;
-    const top = this.insets.top;
-    const bottom = H - this.insets.bottom;
-    const onScreen = (x: number, y: number) => x >= -40 && x <= W + 40 && y >= top - 10 && y <= bottom + 10;
 
     // Candidates (a page index, or -1 - island) and their scores; the best are placed first.
-    const cand: number[] = [];
-    const score = new Map<number, number>();
-    const add = (k: number, sc: number) => {
-      cand.push(k);
-      score.set(k, sc);
-    };
+    let m = 0;
     if (this.focus < 0) {
       for (let g = 0; g < this.islands.length; g++) {
         if (this.isd[g] < 0 || this.isOpen(g) || !this.islands[g].name || !this.islandCount[g]) continue;
-        if (!onScreen(this.isx[g], this.isy[g])) continue;
-        add(-1 - g, 5e6 + this.islandCount[g]);
+        if (!this.onScreen(this.isx[g], this.isy[g])) continue;
+        this.addCand(m++, -1 - g, 5e6 + this.islandCount[g]);
       }
     }
     for (let i = 0; i < n; i++) {
       if (this.sd[i] < 0) continue;
-      if (!onScreen(this.sx[i], this.sy[i])) continue;
+      if (!this.onScreen(this.sx[i], this.sy[i])) continue;
       const r = this.sr[i];
       const node = nodes[i];
-      if (i === this.focus) add(i, 1e9);
-      else if (this.neighbours.has(i)) add(i, 1e8 + r);
-      else if (node.is_self) add(i, 1e7);
+      if (i === this.focus) this.addCand(m++, i, 1e9);
+      else if (this.neighbours.has(i)) this.addCand(m++, i, 1e8 + r);
+      else if (node.is_self) this.addCand(m++, i, 1e7);
       else {
         if (this.focus >= 0) continue; // while focused, only the focus and its neighbours are named
         if (!this.passes(i)) continue; // filtered out: not named
@@ -1113,23 +1267,29 @@ export class MapEngine {
           landmark = this.islandRank[i] >= 0 && this.islandRank[i] < ISLAND_LANDMARKS;
         } else landmark = node.tier === 0 && node.rank < LANDMARKS;
         if (!landmark && !big) continue;
-        add(i, r * (node.tier === 0 ? 2.5 : 1) + node.degree * 0.02 + (landmark ? 50 - Math.min(node.rank, 40) : 0));
+        this.addCand(m++, i, r * (node.tier === 0 ? 2.5 : 1) + node.degree * 0.02 + (landmark ? 50 - Math.min(node.rank, 40) : 0));
       }
     }
-    cand.sort((a, b) => score.get(b)! - score.get(a)!);
+    // Best first; equal scores keep the order they were found in.
+    const order = this.candOrder.subarray(0, m);
+    for (let c = 0; c < m; c++) order[c] = c;
+    order.sort(this.byScore);
 
     // Place names greedily (pages: below their bubble; islands: centred); skip any that would overlap.
-    const placed: number[] = [];
-    const rects: number[] = [];
-    const budget = { left: RASTER_PER_FRAME };
+    const placed = this.placed;
+    placed.length = 0;
+    const rects = this.nameRects;
+    rects.length = 0;
+    const budget = this.budget;
+    budget.left = RASTER_PER_FRAME;
     // 10 island names with the whole map in view, more (up to 20) as you zoom in to twice as close.
     const zoomIn = clamp(this.fitDist() / this.cam.dist - 1, 0, 1);
     const islandCap = Math.round(ISLAND_NAMES + (ISLAND_NAMES_MAX - ISLAND_NAMES) * zoomIn);
     let islandsNamed = 0;
     let wantMore = false;
-    for (let c = 0; c < cand.length && placed.length < MAX_LABELS; c++) {
+    for (let c = 0; c < m && placed.length < MAX_LABELS; c++) {
       if (c > 400) break;
-      const k = cand[c];
+      const k = this.candK[order[c]];
       if (k < 0 && islandsNamed >= islandCap) continue;
       const tex = this.texOf(k, budget);
       if (!tex) {
@@ -1160,33 +1320,60 @@ export class MapEngine {
       placed.push(k);
       if (k < 0) islandsNamed++;
     }
-    this.nameRects = rects;
 
     // Match the chosen names to slots: keep a slot showing the same name, fade the rest out.
-    const want = new Map<string, number>();
-    for (const k of placed) want.set(this.keyOf(k), k);
-    for (const slot of this.slots) {
-      slot.want = want.has(slot.key);
-      if (slot.want) {
-        slot.node = want.get(slot.key)!;
-        want.delete(slot.key);
+    const wantKeys = this.wantKeys;
+    const wantK = this.wantK;
+    const taken = this.wantTaken;
+    wantKeys.length = 0;
+    wantK.length = 0;
+    taken.length = 0;
+    for (const k of placed) {
+      const key = this.keyOf(k);
+      const at = wantKeys.indexOf(key);
+      if (at >= 0) wantK[at] = k;
+      else {
+        wantKeys.push(key);
+        wantK.push(k);
+        taken.push(false);
       }
     }
-    for (const [key, k] of want) {
-      let slot = this.slots.find((sl) => !sl.want && sl.alpha <= 0.001);
+    for (const slot of this.slots) {
+      let at = -1;
+      for (let w = 0; w < wantKeys.length; w++) {
+        if (!taken[w] && wantKeys[w] === slot.key) {
+          at = w;
+          break;
+        }
+      }
+      slot.want = at >= 0;
+      if (at >= 0) {
+        slot.node = wantK[at];
+        taken[at] = true;
+      }
+    }
+    for (let w = 0; w < wantKeys.length; w++) {
+      if (taken[w]) continue;
+      let slot: Slot | undefined;
+      for (const sl of this.slots) {
+        if (!sl.want && sl.alpha <= 0.001) {
+          slot = sl;
+          break;
+        }
+      }
       if (!slot) {
         slot = this.newSlot();
         this.slots.push(slot);
       }
-      slot.key = key;
-      slot.node = k;
+      slot.key = wantKeys[w];
+      slot.node = wantK[w];
       slot.want = true;
       slot.alpha = 0;
     }
 
     let fading = false;
     const step = dt / (FADE_MS / 1000);
-    const res = new THREE.Vector2(this.w * this.pr, this.h * this.pr);
+    const res = this.res.set(this.w * this.pr, this.h * this.pr);
     for (const slot of this.slots) {
       slot.alpha = clamp(slot.alpha + (slot.want ? step : -step), 0, 1);
       if (slot.alpha > 0 && slot.alpha < 1) fading = true;
@@ -1217,9 +1404,17 @@ export class MapEngine {
     return fading || wantMore;
   }
 
+  /** Name keys, made once (not every frame): pages' without focus, per scene; islands', per count. */
+  private pageKeys: (string | undefined)[] = [];
+  private islandKeys: (string | undefined)[] = [];
+
   private keyOf(k: number) {
-    if (k >= 0) return `${this.data!.graph.nodes[k].id}|${this.styleOf(k)}`;
-    return `island:${this.islands[-1 - k].name}|${this.islandStyle(-1 - k)}`;
+    if (k >= 0) {
+      if (k === this.focus) return `${this.data!.graph.nodes[k].id}|${this.styleOf(k)}`;
+      return (this.pageKeys[k] ??= `${this.data!.graph.nodes[k].id}|${this.styleOf(k)}`);
+    }
+    const g = -1 - k;
+    return (this.islandKeys[g] ??= `island:${this.islands[g].name}|${this.islandStyle(g)}`);
   }
 
   private texOf(k: number, budget: { left: number }) {

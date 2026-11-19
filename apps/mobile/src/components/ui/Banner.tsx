@@ -35,7 +35,7 @@ export function Banner({ tone, text, action, style, testID }: BannerProps) {
   );
 }
 
-/** "The AI isn't set up on your server yet." Renders only when that is known. */
+/** "The assistant isn't set up on your server yet." Renders only when that is known. */
 export function AiBanner({ style }: { style?: StyleProp<ViewStyle> }) {
   const { unavailable } = useAiStatus();
   if (!unavailable) return null;

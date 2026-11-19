@@ -8,7 +8,7 @@ export type EmptyStateProps = {
   icon?: IconName;
   title: string;
   body?: string;
-  action?: { label: string; onPress: () => void; icon?: IconName; variant?: 'primary' | 'secondary' };
+  action?: { label: string; onPress: () => void; icon?: IconName; variant?: 'primary' | 'secondary'; loading?: boolean };
   /** Less vertical space (inside a section). */
   compact?: boolean;
   style?: StyleProp<ViewStyle>;
@@ -34,6 +34,7 @@ export function EmptyState({ icon, title, body, action, compact, style, testID }
           label={action.label}
           onPress={action.onPress}
           icon={action.icon}
+          loading={action.loading}
           variant={action.variant ?? 'secondary'}
           style={{ marginTop: t.spacing.sm, alignSelf: 'center' }}
         />

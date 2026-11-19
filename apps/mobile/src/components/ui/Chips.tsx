@@ -83,7 +83,7 @@ export function TagChip({ name, count, onPress, onRemove, selected, small, style
     <Pressable
       onPress={press}
       hitSlop={small ? { top: 10, bottom: 10, left: 2, right: 2 } : SLOP}
-      accessibilityRole="button"
+      accessibilityRole={onRemove || onPress ? 'button' : 'link'}
       accessibilityLabel={onRemove ? `Remove tag ${name}` : `Tag ${name}${count != null ? `, ${count}` : ''}`}
       testID={testID}
       style={({ pressed }) => [

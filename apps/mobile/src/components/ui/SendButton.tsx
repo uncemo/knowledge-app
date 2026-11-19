@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useTheme } from '@/src/theme';
 import { Icon } from './Icon';
 
@@ -28,7 +28,11 @@ export function SendButton({
       style={({ pressed }) => [styles.hit, { opacity: pressed ? 0.7 : 1 }, style]}
     >
       <View style={[styles.circle, { backgroundColor: enabled ? t.colors.accent : t.colors.surfaceAlt }]}>
-        <Icon name="arrow-up" size={20} color={enabled ? t.colors.onAccent : t.colors.textFaint} />
+        {busy ? (
+          <ActivityIndicator size="small" color={t.colors.textMuted} accessibilityElementsHidden />
+        ) : (
+          <Icon name="arrow-up" size={20} color={enabled ? t.colors.onAccent : t.colors.textFaint} />
+        )}
       </View>
     </Pressable>
   );

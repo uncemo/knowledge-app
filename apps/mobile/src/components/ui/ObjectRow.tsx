@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { isValidElement, type ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { displayName } from '@/src/lib/text';
 import { isDay } from '@/src/lib/kinds';
@@ -76,10 +76,23 @@ export function ObjectRow({ thing, subtitle, onPress, hideBadge, right, separato
       subtitle={typeof sub === 'string' ? <Text variant="subhead" tone="muted" numberOfLines={2}>{sub}</Text> : sub}
       right={right}
       onPress={day ? undefined : (onPress ?? (() => openThing(thing)))}
-      accessibilityLabel={`${name}, ${k.label}${thing.is_self ? ', you' : thing.is_agent ? ', assistant' : ''}`}
+      accessibilityLabel={[
+        `${name}, ${k.label}${thing.is_self ? ', you' : thing.is_agent ? ', assistant' : ''}`,
+        subtitle === undefined ? defaultSub : textOf(subtitle),
+      ]
+        .filter(Boolean)
+        .join('. ')}
       accessibilityHint={day ? undefined : 'Opens the page'}
     />
   );
+}
+
+/** The plain words inside a subtitle (a string or Text elements), for VoiceOver. */
+function textOf(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join('');
+  if (isValidElement<{ children?: ReactNode }>(node)) return textOf(node.props.children);
+  return '';
 }
 
 const styles = StyleSheet.create({

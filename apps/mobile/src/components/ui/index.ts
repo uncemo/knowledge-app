@@ -29,3 +29,4 @@ export { Dots, StatusPill } from './StatusPill';
 export { consequenceText, SuggestionCard, type SuggestionCardProps } from './SuggestionCard';
 export { Text, type TextProps, type TextTone } from './Text';
 export { ToastProvider, useToast } from './Toast';
+export { useKeyboardHeight } from './useKeyboardHeight';

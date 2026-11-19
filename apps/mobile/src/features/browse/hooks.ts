@@ -24,7 +24,7 @@ export function useBrowseList(params: Omit<ThingsParams, 'offset' | 'limit'>, pa
   });
 }
 
-/** "Also found" under an All main search: attached matches. */
+/** "Also found" under a Main search: attached matches. */
 export function useAlsoFound(q: string, limit: number, enabled: boolean) {
   const params: ThingsParams = { main: false, q, limit };
   return useQuery({

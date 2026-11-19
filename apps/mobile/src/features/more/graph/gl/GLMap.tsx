@@ -54,6 +54,8 @@ class MapController {
   readonly gesture: ComposedGesture;
   private onReady: () => void;
   private failed = false;
+  /** The engine whose frame loop is running (null: stopped, at rest or hidden). */
+  private looping: MapEngine | null = null;
   private scene: MapScene | null = null;
   private focusId: string | null = null;
   private filterKinds: readonly string[] = [];
@@ -135,29 +137,41 @@ class MapController {
     // expo-gl may drop frames drawn before its surface is ready: keep drawing for a moment.
     engine.keepDrawing(WARM_UP_MS);
     if (__DEV__ && Platform.OS === 'web') (globalThis as { __map?: MapController }).__map = this;
+    // Frames run only while there is something to draw (motion, fades, a new scene, warm-up) or
+    // a camera to save; at rest, or while the tab is hidden, the loop stops, and the engine
+    // starts it again (onWake) when anything changes.
     const loop = () => {
-      if (!this.alive || this.engine !== engine) return;
-      if (this.live.focused) {
-        const before = engine.renderer.info.render.frame;
-        try {
-          engine.frame();
-        } catch (err) {
-          // One bad frame must not stop the map; it is reported once.
-          if (!this.failed) {
-            this.failed = true;
-            console.error('[map]', err);
-          }
-        }
-        if (engine.renderer.info.render.frame !== before) gl.endFrameEXP();
-        // Save the camera once it has come to rest.
-        if (engine.movedAt > this.savedAt && !engine.isMoving() && now() - engine.movedAt > IDLE_MS) {
-          this.savedAt = engine.movedAt;
-          this.live.onCameraIdle?.({ ...engine.cam });
+      if (!this.alive || this.engine !== engine || !this.live.focused) {
+        if (this.looping === engine) this.looping = null;
+        return;
+      }
+      let more = false;
+      const before = engine.renderer.info.render.frame;
+      try {
+        more = engine.frame();
+      } catch (err) {
+        // One bad frame must not stop the map; it is reported once.
+        if (!this.failed) {
+          this.failed = true;
+          console.error('[map]', err);
         }
       }
+      if (engine.renderer.info.render.frame !== before) gl.endFrameEXP();
+      // Save the camera once it has come to rest.
+      if (engine.movedAt > this.savedAt && !engine.isMoving() && now() - engine.movedAt > IDLE_MS) {
+        this.savedAt = engine.movedAt;
+        this.live.onCameraIdle?.({ ...engine.cam });
+      }
+      if (more || engine.wantsFrame() || engine.movedAt > this.savedAt) requestAnimationFrame(loop);
+      else this.looping = null;
+    };
+    const wake = () => {
+      if (!this.alive || this.engine !== engine || this.looping === engine) return;
+      this.looping = engine;
       requestAnimationFrame(loop);
     };
-    requestAnimationFrame(loop);
+    engine.onWake = wake;
+    wake();
     if (Platform.OS !== 'web') {
       // On iOS, buffers made in the first moments of an expo-gl context can be lost (the map
       // then stays blank): make them again once the context has settled.

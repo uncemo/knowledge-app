@@ -71,7 +71,12 @@ export function Button({
         ) : icon ? (
           <Icon name={icon} size={size === 'sm' ? 16 : 18} color={palette.fg} />
         ) : null}
-        <Text variant={size === 'sm' ? 'subhead' : 'callout'} color={palette.fg} style={styles.label} numberOfLines={1}>
+        <Text
+          variant={size === 'sm' ? 'subhead' : 'callout'}
+          color={palette.fg}
+          style={[styles.label, fullWidth && styles.wrapLabel]}
+          numberOfLines={fullWidth ? 2 : 1}
+        >
           {label}
         </Text>
       </View>
@@ -83,4 +88,5 @@ const styles = StyleSheet.create({
   base: { justifyContent: 'center', alignItems: 'center' },
   content: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   label: { fontWeight: '600' },
+  wrapLabel: { flexShrink: 1, textAlign: 'center' },
 });

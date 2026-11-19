@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { useAgentLog, useHealth, useRetryEntries, useTidy } from '@/src/api';
@@ -35,6 +35,11 @@ export default function SettingsScreen() {
   const retry = useRetryEntries();
   const [tidyResult, setTidyResult] = useState<TidyResult>(null);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const scrollRef = useRef<ScrollView>(null);
+  // The question opens at the very bottom: bring it (and its buttons) into view.
+  useEffect(() => {
+    if (confirmSignOut) setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
+  }, [confirmSignOut]);
   const [signingOut, setSigningOut] = useState(false);
   const [pulling, setPulling] = useState(false);
 
@@ -100,11 +105,12 @@ export default function SettingsScreen() {
   return (
     <Screen
       scroll
+      scrollRef={scrollRef}
       edges={['bottom']}
       refreshing={pulling}
       onRefresh={refresh}
     >
-      <Group title="Server">
+      <Group title={via === 'account' ? 'Account' : 'Server'}>
         <ListRow
           title="Address"
           subtitle={
@@ -138,6 +144,8 @@ export default function SettingsScreen() {
         <ListRow
           title="Status"
           separator={false}
+          onPress={() => void health.refetch()}
+          accessibilityHint="Checks again"
           right={
             <View style={styles.status}>
               {health.isPending ? (
@@ -158,7 +166,7 @@ export default function SettingsScreen() {
         />
       </Group>
       <Text variant="footnote" tone="faint" style={styles.hint}>
-        To use another account, server or token, sign out below.
+        {via === 'account' ? 'To use another account, sign out below.' : 'To use another server or token, sign out below.'}
       </Text>
 
       <Group title="The assistant">
@@ -175,7 +183,7 @@ export default function SettingsScreen() {
         {tidyResult ? (
           <View style={[styles.result, { borderBottomWidth: t.sizes.hairline, borderBottomColor: t.colors.border }]} accessibilityLiveRegion="polite">
             {tidyResult.kind === 'error' ? (
-              <Text variant="subhead" tone="warning">
+              <Text variant="subhead" tone="danger">
                 {tidyResult.message}
               </Text>
             ) : tidyResult.did.length === 0 ? (
@@ -215,8 +223,8 @@ export default function SettingsScreen() {
         {confirmSignOut ? (
           <ConfirmBar
             destructive
-            question="Sign out of this server?"
-            detail="Your notes stay on the server."
+            question={via === 'account' ? 'Sign out?' : 'Sign out of this server?'}
+            detail={via === 'account' ? 'Your notes stay saved. Sign in again with Apple, Google or email.' : 'Your notes stay on the server.'}
             confirmLabel="Sign out"
             cancelLabel="Cancel"
             busy={signingOut ? 'confirm' : false}

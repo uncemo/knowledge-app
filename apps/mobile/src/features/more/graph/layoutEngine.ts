@@ -69,6 +69,13 @@ type SimLink = { source: number | SimNode; target: number | SimNode };
 
 /** First run: at most this many ticks, or until alpha drops below ALPHA_MIN. */
 const MAX_TICKS = 260;
+/**
+ * Big maps: a tick costs ~35 ms in Node (~0.45 s on the iOS Simulator) past this many core pages,
+ * so the first layout gets fewer ticks (never under MIN_TICKS), and cools faster to match, so it
+ * still settles rather than being cut off while hot. Maps up to BIG_CORE are laid out as before.
+ */
+const BIG_CORE = 2500;
+const MIN_TICKS = 130;
 const ALPHA_MIN = 0.005;
 /** New pages only: this many ticks of the local simulation. */
 const LOCAL_TICKS = 80;
@@ -174,11 +181,13 @@ const isHub = (graph: MapGraph) => (i: number) => graph.nodes[i].is_self || grap
  * biggest first. Small things that hang on one page go with it. Same groups as the layout's.
  */
 export function islandsOf(graph: MapGraph): { of: Int32Array; count: number } {
+  const hit = islandsCache.get(graph);
+  if (hit) return hit;
   const n = graph.nodes.length;
   const { role, anchor } = rolesOf(graph);
   const core: number[] = [];
   for (let i = 0; i < n; i++) if (role[i] === 0) core.push(i);
-  const group = findGroups(graph, core, isHub(graph));
+  const group = groupsOf(graph, core, isHub(graph));
   const sizes = new Map<number, number>();
   for (const i of core) if (group[i] >= 0) sizes.set(group[i], (sizes.get(group[i]) ?? 0) + 1);
   const big = [...sizes.entries()].filter(([, c]) => c >= GROUP_MIN).sort((a, b) => b[1] - a[1] || a[0] - b[0]);
@@ -188,7 +197,27 @@ export function islandsOf(graph: MapGraph): { of: Int32Array; count: number } {
     const g = role[i] === 1 ? group[anchor[i]] : group[i];
     of[i] = renum.get(g) ?? -1;
   }
-  return { of, count: big.length };
+  const out = { of, count: big.length };
+  islandsCache.set(graph, out);
+  return out;
+}
+
+/**
+ * Louvain is the costly part (tens of ms on a big map) and a graph never changes once prepared:
+ * its groups and islands are worked out once per graph object, shared by the layout and the
+ * renderer (which asks again on every rebuild). Callers must not change the arrays.
+ */
+const groupsCache = new WeakMap<MapGraph, Int32Array>();
+const islandsCache = new WeakMap<MapGraph, { of: Int32Array; count: number }>();
+
+/** `findGroups` over the graph's core (role 0) pages, once per graph. */
+function groupsOf(graph: MapGraph, core: number[], hub: (i: number) => boolean): Int32Array {
+  let group = groupsCache.get(graph);
+  if (!group) {
+    group = findGroups(graph, core, hub);
+    groupsCache.set(graph, group);
+  }
+  return group;
 }
 
 function run(
@@ -307,7 +336,7 @@ function run(
 
   // Groups (friend circles, a company and its people...) get their own region of space on a first
   // layout, so the map reads as clusters instead of one ball.
-  const group = firstRun ? findGroups(graph, core, hub) : null;
+  const group = firstRun ? groupsOf(graph, core, hub) : null;
   const centre = new Map<number, [number, number, number]>();
   if (group) {
     const sizes = new Map<number, number>();
@@ -402,7 +431,9 @@ function run(
     sim.alphaDecay(1 - Math.pow(ALPHA_MIN / 0.6, 1 / LOCAL_TICKS));
   }
 
-  const maxTicks = firstRun ? MAX_TICKS : LOCAL_TICKS;
+  const maxTicks = firstRun ? firstTicks(simNodes.length) : LOCAL_TICKS;
+  // Fewer ticks on a big map: cool to ALPHA_MIN by the last of them.
+  if (firstRun && maxTicks < MAX_TICKS) sim.alphaDecay(1 - Math.pow(ALPHA_MIN, 1 / maxTicks));
   let ticks = 0;
   let relaxLeft = -1;
   let lastPublish = now();
@@ -444,19 +475,35 @@ function run(
       }
       workSincePublish += now() - start;
 
+      // On a big map one tick fills a whole chunk: finishing and publishing get turns of their
+      // own, so touches and frames run between any two pieces of work.
       const done = firstRun ? relaxLeft === 0 : ticks >= maxTicks || sim.alpha() < ALPHA_MIN;
       if (done) {
-        copyOut();
-        if (firstRun && graph.selfIndex < 0) recentre(simNodes, x, y, z);
-        resolve(finishPlacement(true));
+        later(() => guard(() => {
+          copyOut();
+          if (firstRun && graph.selfIndex < 0) recentre(simNodes, x, y, z);
+          resolve(finishPlacement(true));
+        }));
         return;
       }
       if (firstRun && onProgress && workSincePublish >= PUBLISH_WORK_MS && now() - lastPublish >= PUBLISH_MS) {
-        lastPublish = now();
-        workSincePublish = 0;
-        publish();
+        later(() => guard(() => {
+          lastPublish = now();
+          workSincePublish = 0;
+          publish();
+          later(step);
+        }));
+        return;
       }
       later(step);
+    } catch (err) {
+      fail(err);
+    }
+  };
+  const guard = (fn: () => void) => {
+    if (isCancelled()) return;
+    try {
+      fn();
     } catch (err) {
       fail(err);
     }
@@ -654,6 +701,12 @@ export function louvain(adj: Map<number, number>[], levels = 6): Int32Array {
     graph = next;
   }
   return owner;
+}
+
+/** Ticks of a first layout of `core` pages (MAX_TICKS up to BIG_CORE, fewer past it). */
+function firstTicks(core: number) {
+  if (core <= BIG_CORE) return MAX_TICKS;
+  return Math.max(MIN_TICKS, Math.round((MAX_TICKS * BIG_CORE) / core));
 }
 
 /** Keep the first layout around the origin. */

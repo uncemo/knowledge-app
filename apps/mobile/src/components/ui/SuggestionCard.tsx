@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Animated, LayoutAnimation, Platform, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { AccessibilityInfo, Animated, LayoutAnimation, Platform, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/src/api/endpoints';
 import { useDecideSuggestion, invalidateSuggestions, type Decision } from '@/src/api/hooks';
@@ -38,7 +38,9 @@ type Phase =
 const CONFIRM_TIMEOUT = 6000;
 const DONE_SHOW = 1000;
 const IDEA_DONE_SHOW = 4000;
-const AI_OFF_ACCEPT = "The AI isn't set up on your server yet, so this idea can't be added now.";
+/** With VoiceOver on, timed steps wait longer so there is time to reach them. */
+const SCREEN_READER_WAIT = 30_000;
+const AI_OFF_ACCEPT = "The assistant isn't set up on your server yet, so this can't be accepted now.";
 
 /** "Accept merges {goes} into {stays}..." (DESIGN.md 4.10, exact copy). */
 export function consequenceText(s: SuggestionOut): string {
@@ -67,6 +69,7 @@ export function SuggestionCard({ suggestion: s, showSave, onDecided, style, test
   const qc = useQueryClient();
   const toast = useToast();
   const reduce = useReduceMotion();
+  const screenReader = useScreenReader();
   const decide = useDecideSuggestion();
   const [phase, setPhase] = useState<Phase>({ name: 'idle' });
   const [error, setError] = useState<string | null>(null);
@@ -78,12 +81,12 @@ export function SuggestionCard({ suggestion: s, showSave, onDecided, style, test
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
   const later = (fn: () => void, ms: number) => timers.current.push(setTimeout(fn, ms));
 
-  // Cancel or 6 s of no action restores the row.
+  // Cancel or 6 s of no action (30 s with VoiceOver) restores the row.
   useEffect(() => {
     if (phase.name !== 'confirm') return;
-    const timer = setTimeout(() => setPhase({ name: 'idle' }), CONFIRM_TIMEOUT);
+    const timer = setTimeout(() => setPhase({ name: 'idle' }), screenReader ? SCREEN_READER_WAIT : CONFIRM_TIMEOUT);
     return () => clearTimeout(timer);
-  }, [phase.name]);
+  }, [phase.name, screenReader]);
 
   const destructive = s.kind === 'duplicate' || s.kind === 'delete';
   const k = suggestionKindOf(s.kind);
@@ -157,7 +160,7 @@ export function SuggestionCard({ suggestion: s, showSave, onDecided, style, test
         ideaId = null;
       }
       setPhase({ name: 'done', text: 'Added.', ideaId });
-      collapse(decision, ideaId ? IDEA_DONE_SHOW : DONE_SHOW);
+      collapse(decision, ideaId ? (screenReader ? SCREEN_READER_WAIT : IDEA_DONE_SHOW) : DONE_SHOW);
       return;
     }
     const text = s.kind === 'duplicate' ? 'Merged.' : s.kind === 'delete' ? 'Deleted.' : 'Accepted.';
@@ -348,3 +351,20 @@ const styles = StyleSheet.create({
   based: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
   buttons: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 2 },
 });
+
+/** True while VoiceOver (or TalkBack) is on. */
+function useScreenReader(): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    AccessibilityInfo.isScreenReaderEnabled()
+      .then((v) => alive && setOn(v))
+      .catch(() => {});
+    const sub = AccessibilityInfo.addEventListener('screenReaderChanged', setOn);
+    return () => {
+      alive = false;
+      sub.remove();
+    };
+  }, []);
+  return on;
+}

@@ -3,12 +3,12 @@ import { Modal, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useThing } from '@/src/api';
 import type { ThingProfile } from '@/src/api/types';
-import { AuthImage, Button, ErrorState, IconButton, KindIcon, LoadingState, ObjectRow, SelfBadge, TagChip, Text } from '@/src/components/ui';
+import { AuthImage, Button, ErrorState, Icon, IconButton, KindIcon, LoadingState, ObjectRow, SelfBadge, TagChip, Text } from '@/src/components/ui';
 import { holderLabel } from '@/src/features/browse/logic';
 import { haptics } from '@/src/lib';
 import { isDay } from '@/src/lib/kinds';
 import { openFile, openTag, openThing } from '@/src/lib/nav';
-import { displayName } from '@/src/lib/text';
+import { displayName, hostOf } from '@/src/lib/text';
 import { useTheme } from '@/src/theme';
 import { countLine, facetsFor, type Facet } from './facets';
 
@@ -76,7 +76,7 @@ function CardBody({ first, onClose }: { first: string; onClose: () => void }) {
       {thing.isPending ? (
         <LoadingState variant="row" count={5} />
       ) : thing.error || !thing.data ? (
-        <ErrorState error={thing.error} onRetry={() => thing.refetch()} />
+        <ErrorState error={thing.error} onRetry={() => thing.refetch()} onBack={trail.length > 1 ? back : onClose} />
       ) : (
         <ScrollView contentContainerStyle={{ paddingHorizontal: t.spacing.gutter, paddingBottom: t.spacing.xxl }}>
           <CardHeader p={thing.data} />
@@ -84,6 +84,7 @@ function CardBody({ first, onClose }: { first: string; onClose: () => void }) {
             <FacetBlock
               key={f.key}
               facet={f}
+              name={displayName(thing.data)}
               onPick={(ref) => (isDay(ref.type) ? undefined : go(ref.id))}
               onOpenFile={(entryId) => leaveTo(() => openFile(entryId))}
             />
@@ -144,17 +145,20 @@ function CardHeader({ p }: { p: ThingProfile }) {
 
 function FacetBlock({
   facet,
+  name,
   onPick,
   onOpenFile,
 }: {
   facet: Facet;
+  /** The page's name (the photo's label). */
+  name: string;
   onPick: (ref: { id: string; type: string }) => void;
   onOpenFile: (entryId: string) => void;
 }) {
   const t = useTheme();
   const title = (text: string) => (
     <Text variant="footnote" tone="muted" style={[styles.blockTitle, { marginBottom: t.spacing.xs }]} accessibilityRole="header">
-      {text.toUpperCase()}
+      {text}
     </Text>
   );
   const block = { marginTop: t.spacing.section };
@@ -174,9 +178,17 @@ function FacetBlock({
           {facet.facts.map((f) => (
             <View key={f.id} style={[styles.note, { gap: t.spacing.sm, paddingVertical: t.spacing.xs }]}>
               <View style={[styles.dot, { backgroundColor: t.colors.textFaint }]} />
-              <Text variant="callout" style={styles.noteText}>
-                {f.text}
-              </Text>
+              <View style={styles.noteText}>
+                <Text variant="callout">{f.text}</Text>
+                {f.origin === 'web' ? (
+                  <View style={styles.webTag}>
+                    <Icon name="globe-outline" size={12} color={t.colors.textMuted} />
+                    <Text variant="footnote" tone="muted">
+                      From the web{f.source_url ? ` · ${hostOf(f.source_url)}` : ''}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
             </View>
           ))}
         </View>
@@ -188,7 +200,7 @@ function FacetBlock({
             entryId={facet.entryId}
             contentFit="cover"
             style={{ width: '100%', aspectRatio: 4 / 3, borderRadius: t.radii.md }}
-            accessibilityLabel="The photo"
+            accessibilityLabel={name}
           />
           <Button label="View full screen" variant="plain" size="sm" onPress={() => onOpenFile(facet.entryId)} />
         </View>
@@ -233,7 +245,8 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center' },
   headerText: { flex: 1 },
   kindRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
-  blockTitle: { letterSpacing: 0.4, fontWeight: '600' },
+  blockTitle: { fontWeight: '600' },
+  webTag: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
   note: { flexDirection: 'row', alignItems: 'flex-start' },
   dot: { width: 5, height: 5, borderRadius: 3, marginTop: 8 },
   noteText: { flex: 1 },

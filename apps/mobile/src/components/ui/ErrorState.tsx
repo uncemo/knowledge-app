@@ -7,6 +7,8 @@ export type ErrorStateProps = {
   /** An AppError, or anything thrown (it goes through toAppError). */
   error: AppError | unknown;
   onRetry?: () => void;
+  /** For "Go back" on a 404, instead of leaving the screen (e.g. inside a card). */
+  onBack?: () => void;
   /** Override the copy (e.g. a tag page's 404: "This tag no longer exists."). */
   title?: string;
   body?: string;
@@ -20,7 +22,7 @@ function isAppError(e: unknown): e is AppError {
 }
 
 /** Picks the shared copy by error kind (DESIGN.md 4, state table). 404 offers Go back. */
-export function ErrorState({ error, onRetry, title, body, compact, style, testID }: ErrorStateProps) {
+export function ErrorState({ error, onRetry, onBack, title, body, compact, style, testID }: ErrorStateProps) {
   const e = isAppError(error) ? error : toAppError(error);
   let copy: { title: string; body: string; icon: 'cloud-offline-outline' | 'alert-circle-outline' | 'help-circle-outline' };
   switch (e.kind) {
@@ -44,7 +46,7 @@ export function ErrorState({ error, onRetry, title, body, compact, style, testID
   }
   const isNotFound = e.kind === 'notFound';
   const action = isNotFound
-    ? { label: 'Go back', onPress: () => (router.canGoBack() ? router.back() : router.replace('/')) }
+    ? { label: 'Go back', onPress: onBack ?? (() => (router.canGoBack() ? router.back() : router.replace('/'))) }
     : onRetry && e.kind !== 'auth'
       ? { label: 'Try again', onPress: onRetry }
       : undefined;

@@ -3,6 +3,7 @@ import { AccessibilityInfo, Animated, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '@/src/theme';
 import { Text } from './Text';
+import { useKeyboardHeight } from './useKeyboardHeight';
 
 type Tone = 'default' | 'danger' | 'success';
 type ToastApi = { show: (message: string, opts?: { tone?: Tone }) => void };
@@ -19,6 +20,7 @@ const DURATION = 2500;
 export function ToastProvider({ children }: { children: ReactNode }) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
   const [current, setCurrent] = useState<{ message: string; tone: Tone; key: number } | null>(null);
   const opacity = useState(() => new Animated.Value(0))[0];
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -47,7 +49,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={api}>
       {children}
       {current ? (
-        <View pointerEvents="none" style={[styles.host, { bottom: insets.bottom + 64 }]}>
+        <View pointerEvents="none" style={[styles.host, { bottom: keyboard > 0 ? keyboard + 12 : insets.bottom + 64 }]}>
           <Animated.View
             key={current.key}
             accessibilityLiveRegion="polite"

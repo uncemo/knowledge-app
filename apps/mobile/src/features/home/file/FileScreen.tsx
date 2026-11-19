@@ -33,7 +33,10 @@ export function FileScreen() {
   const share = async () => {
     if (file.status !== 'ready') return;
     try {
-      if (!(await Sharing.isAvailableAsync())) return;
+      if (!(await Sharing.isAvailableAsync())) {
+        toast.show("Sharing isn't available here.");
+        return;
+      }
       await Sharing.shareAsync(file.uri, kind === 'pdf' ? { mimeType: 'application/pdf', UTI: 'com.adobe.pdf' } : undefined);
     } catch {
       toast.show("Couldn't open the share sheet.");
@@ -56,7 +59,7 @@ export function FileScreen() {
   } else if (kind === 'pdf') {
     body = <PdfView uri={file.uri} />;
   } else {
-    body = <ZoomableImage uri={file.uri} label="Photo" />;
+    body = <ZoomableImage uri={file.uri} label={entry.data?.raw_text?.trim() || 'Photo'} />;
   }
 
   const title = kind === 'pdf' ? 'PDF' : kind === 'photo' ? 'Photo' : '';

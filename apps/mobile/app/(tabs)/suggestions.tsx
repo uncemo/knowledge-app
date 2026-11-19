@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement } from 'react';
-import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { FlatList, RefreshControl, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useRunSuggestions, useSuggestions, type SuggestionOut } from '@/src/api';
 import {
@@ -8,7 +8,6 @@ import {
   EmptyState,
   ErrorState,
   Header,
-  IconButton,
   Screen,
   Segmented,
   Skeleton,
@@ -77,18 +76,12 @@ export default function SuggestionsScreen() {
     }
   };
 
-  // On narrow phones the title needs the room: the button becomes an icon.
-  const lookButton = width < 400 ? (
-    run.isPending ? (
-      <View style={styles.iconSpin} accessibilityLabel="Looking for new ones">
-        <ActivityIndicator size="small" color={t.colors.textMuted} />
-      </View>
-    ) : (
-      <IconButton icon="sparkles-outline" tone="accent" accessibilityLabel="Look for new ones" onPress={lookForNew} />
-    )
-  ) : (
+  // On narrow phones the title needs the room: the button keeps a short label.
+  const narrow = width < 400;
+  const lookButton = (
     <Button
-      label={run.isPending ? 'Looking...' : 'Look for new ones'}
+      label={run.isPending ? 'Looking...' : narrow ? 'Look' : 'Look for new ones'}
+      accessibilityLabel={run.isPending ? 'Looking for new ones' : 'Look for new ones'}
       icon="sparkles-outline"
       variant="secondary"
       size="sm"
@@ -110,7 +103,12 @@ export default function SuggestionsScreen() {
         icon="sparkles-outline"
         title="Nothing to decide"
         body="Ideas and connections appear here as your map grows."
-        action={{ label: run.isPending ? 'Looking...' : 'Look for new ones', onPress: lookForNew, icon: 'sparkles-outline' }}
+        action={{
+          label: run.isPending ? 'Looking...' : 'Look for new ones',
+          onPress: lookForNew,
+          icon: 'sparkles-outline',
+          loading: run.isPending,
+        }}
       />
     );
   } else {
@@ -154,5 +152,4 @@ function Gap() {
 const styles = StyleSheet.create({
   top: { paddingBottom: 0 },
   gap: { height: 12 },
-  iconSpin: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
 });

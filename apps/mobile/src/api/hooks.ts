@@ -43,16 +43,25 @@ export const keys = {
 /**
  * After any write the server confirmed: refresh everything except the single-entry polls
  * (API.md: "Simplest correct rule"). A page that was merged or deleted then shows its 404 state.
+ *
+ * The map (`['graph']`, ~7 MB on a big account, ~0.5 s of parsing and preparing on the JS thread)
+ * is only marked stale, not fetched now: `useGraph` fetches it the next time the Map tab is shown.
+ * `keepGraph` leaves it alone (writes that cannot change pages or lines, e.g. dismissing a suggestion).
  */
-export function invalidateAfterWrite(qc: QueryClient, opts: { keepSuggestions?: boolean } = {}) {
-  return qc.invalidateQueries({
+export function invalidateAfterWrite(
+  qc: QueryClient,
+  opts: { keepSuggestions?: boolean; keepGraph?: boolean } = {},
+) {
+  const rest = qc.invalidateQueries({
     predicate: (q) => {
       const head = q.queryKey[0];
-      if (head === 'entry' || head === 'health') return false;
+      if (head === 'entry' || head === 'health' || head === 'graph') return false;
       if (opts.keepSuggestions && head === 'suggestions') return false;
       return true;
     },
   });
+  const graph = opts.keepGraph ? Promise.resolve() : qc.invalidateQueries({ queryKey: ['graph'], refetchType: 'none' });
+  return Promise.all([rest, graph]).then(() => undefined);
 }
 
 /** Refresh the suggestion lists and the tab badge. */
@@ -185,12 +194,26 @@ export function useTag(name: string | undefined) {
 
 export const GRAPH_LIMIT = 5000;
 
-export function useGraph(params: GraphParams = {}) {
+/** The map is big: fresh for a few minutes, and refreshed only when it is shown. */
+const GRAPH_STALE_MS = 5 * 60_000;
+
+/**
+ * The whole map (MAP.md). Fetched and watched only while the screen using it is focused (the Map
+ * tab stays mounted behind the others): no refetch, and no re-render with a new 7 MB answer, while
+ * it is hidden; on coming back, a map older than GRAPH_STALE_MS or marked stale by a write is
+ * fetched again. `opts.active` overrides the focus check.
+ */
+export function useGraph(params: GraphParams = {}, opts: { active?: boolean } = {}) {
+  const focused = useIsFocused();
+  const active = opts.active ?? focused;
   const tags = [...(params.tags ?? [])].sort();
   const types = [...(params.types ?? [])].sort();
   return useQuery({
     queryKey: keys.graph(tags, types),
     queryFn: () => api.graph({ tags, types, limit: params.limit ?? GRAPH_LIMIT }),
+    staleTime: GRAPH_STALE_MS,
+    enabled: active,
+    subscribed: active,
   });
 }
 
@@ -297,7 +320,8 @@ export function useDecideSuggestion() {
           ? api.dismissSuggestion(id)
           : api.saveSuggestion(id),
     onSuccess: (_out: SuggestionOut, vars) => {
-      void invalidateAfterWrite(qc, { keepSuggestions: true });
+      // Only accepting adds pages or lines to the map.
+      void invalidateAfterWrite(qc, { keepSuggestions: true, keepGraph: vars.decision !== 'accept' });
       if (vars.refreshList) void invalidateSuggestions(qc);
     },
   });

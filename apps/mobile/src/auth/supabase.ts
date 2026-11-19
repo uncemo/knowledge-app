@@ -18,7 +18,9 @@ export const supabase: SupabaseClient | null =
           flowType: 'pkce',
           autoRefreshToken: true,
           persistSession: true,
-          detectSessionInUrl: Platform.OS === 'web',
+          // The app exchanges codes itself (/auth, Google); letting the client do it too would
+          // use up the one-time code first.
+          detectSessionInUrl: false,
         },
       })
     : null;

@@ -53,7 +53,7 @@ export function MapKey({ graph, selected, onChange, onLayout }: Props) {
         accessibilityState={{ checked: on }}
         accessibilityLabel={`${info.plural}, ${counts.get(k)} on the map`}
         accessibilityHint={on ? 'Stops showing only these' : 'Shows only these on the map'}
-        hitSlop={4}
+        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
         style={({ pressed }) => [
           styles.chip,
           { borderRadius: t.radii.pill, opacity: pressed ? 0.6 : filtering && !on ? 0.45 : 1 },

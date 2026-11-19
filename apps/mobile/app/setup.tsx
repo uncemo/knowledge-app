@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ApiError } from '@/src/api/errors';
@@ -87,9 +87,10 @@ function TokenForm({ onBack }: { onBack?: () => void }) {
         return;
       }
       // 3. Keep both, start clean.
-      await saveCredentials(address, key);
+      // Start clean before saving: the root layout opens the app as soon as they're saved, and
+      // clearing after that would strand the screens' first loads.
       qc.clear();
-      router.replace('/');
+      await saveCredentials(address, key);
     } finally {
       setChecking(false);
     }

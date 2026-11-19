@@ -52,6 +52,33 @@ stable placement still work as described).
   splitting lines made it worse. So on the Simulator only (`lightMotion`) lines hide while the map
   moves and the idle spin is off: 60 fps in motion, lines back 120 ms after it rests. Phones draw
   everything.
+- **Cheaper work** (2026-11-19; same picture, same names, checked against the old engine frame
+  by frame; Node times on the stress map, the Simulator is ~12× slower):
+  - *Fit and pinch*: the map's centre and spread (the sorts) are worked out once per scene;
+    `fitCamera` / the pinch's zoom limit are then only trigonometry (a pinch event 1.9 ms -> ~0).
+  - *Islands*: `islandsOf` and the layout's Louvain groups are cached per graph object (WeakMap),
+    so opening the tab runs Louvain once, not three times (~25-40 ms each).
+  - *Rebuild at 0.4 s / 1.5 s* remakes only the GPU buffers (new attribute objects over the same
+    arrays): 26 ms -> ~0.
+  - *Lines*: colour = `uBase + uTint * aShade` (background, the line colour's step from it times
+    the opacity, and each line's long-line fade), so focus, filter and theme change uniforms only;
+    a settling scene rewrites the same buffers in place; no per-line garbage. Focus 5.5 -> 0.7 ms,
+    filter 3.9 -> 0.2 ms, a settling scene 4.3 -> 1.7 ms; the strips are made again only when the
+    lines themselves change.
+  - *Frame loop*: runs only while there is something to draw (motion, spin, fades, names still to
+    draw, warm-up, a camera to save); stops at rest and while the tab is hidden, and the engine
+    starts it again (`onWake`) whenever anything marks it dirty.
+  - *Names*: choosing them allocates nothing per frame (reused arrays, cached name keys, no Map).
+  - *First layout*: every chunk is one piece of work (a tick, a published scene, or the finish),
+    so touches and frames run between any two. Past `BIG_CORE` (2,500 core pages) it gets fewer
+    ticks (`MAX_TICKS × BIG_CORE / core`, at least 130) and cools to `ALPHA_MIN` by the last one:
+    stress map 10.2 -> 7.5 s in Node, same islands and spacing; the big seed and smaller maps lay
+    out exactly as before. A stress-map tick is still ~35 ms (~0.45 s in the Simulator), so
+    gestures there still stall between ticks: the real fix is laying out off the JS thread (a
+    worklet runtime or a worker) or on the server, sending positions with /graph.
+  - */graph*: writes only mark the map stale (`refetchType: 'none'`; dismissing or saving a
+    suggestion leaves it alone); `useGraph` is fresh for 5 minutes and fetches and re-renders only
+    while the Map tab is focused, so a 7 MB answer is never parsed behind another tab.
 
 ## 1. What it is
 

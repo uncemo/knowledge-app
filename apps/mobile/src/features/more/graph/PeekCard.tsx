@@ -49,7 +49,7 @@ export function PeekCard({ node, counts, onSeeAll, onOpen, onClose, onLayout, re
           style={[styles.row, styles.grow, { gap: t.spacing.md }]}
           accessibilityRole="button"
           accessibilityLabel={`${name}, ${kindLine(node, k.label)}. ${counts}.`}
-          accessibilityHint="Shows everything about it"
+          accessibilityHint="Shows a quick look at it"
         >
           <KindIcon type={node.kind} size={22} tinted circle={46} />
           <View style={styles.grow}>
@@ -65,11 +65,13 @@ export function PeekCard({ node, counts, onSeeAll, onOpen, onClose, onLayout, re
           </View>
         </Pressable>
         <View style={[styles.row, styles.corner]}>
-          <IconButton icon="open-outline" tone="muted" accessibilityLabel="Open page" onPress={onOpen} />
           <IconButton icon="close" tone="muted" accessibilityLabel="Close" onPress={onClose} />
         </View>
       </View>
-      <Button label="See everything" icon="albums-outline" size="sm" variant="primary" onPress={onSeeAll} />
+      <View style={[styles.row, { gap: t.spacing.sm }]}>
+        <Button label="Quick look" icon="albums-outline" size="sm" variant="primary" onPress={onSeeAll} />
+        <Button label="Open page" icon="open-outline" size="sm" variant="secondary" onPress={onOpen} />
+      </View>
     </Animated.View>
   );
 }

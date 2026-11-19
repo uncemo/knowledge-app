@@ -97,7 +97,6 @@ export function Shortcuts({ thingId, name, hideSuggest }: ShortcutsProps) {
           variant="secondary"
           size="sm"
           onPress={() => addNoteAbout(name)}
-          disabled={!!running}
           accessibilityHint="Opens Home with the box ready to write about this page"
         />
         {hideSuggest ? null : (

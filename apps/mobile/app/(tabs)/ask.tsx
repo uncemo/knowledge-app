@@ -11,6 +11,7 @@ import {
   startAskTurn,
   useAskTurns,
   useAskWeb,
+  type AskTurn,
 } from '@/src/features/more/askSession';
 import { AskTurnCard } from '@/src/features/more/AskTurnCard';
 import { haptics, toAppError } from '@/src/lib';
@@ -58,19 +59,20 @@ export default function AskScreen() {
   const question = draft.trim();
   const tooLong = question.length > MAX_QUESTION;
   const canSend = question.length > 0 && !tooLong && !waiting;
+  const [focused, setFocused] = useState(false);
 
-  const send = async () => {
-    if (!canSend) return;
+  // A failed turn is dropped by startAskTurn, so "Try again" replaces it.
+  const run = async (q: string, useWeb: boolean) => {
     haptics.impactLight();
     const history = askHistory(getAskTurns());
-    const id = startAskTurn(question, web);
+    const id = startAskTurn(q, useWeb);
     try {
-      const out = await ask.mutateAsync({ question, web, history });
+      const out = await ask.mutateAsync({ question: q, web: useWeb, history });
       finishAskTurn(id, { status: 'answered', out });
       // Clear the box only if it still holds what was sent. Otherwise the owner typed the next
       // question meanwhile: the box and its saved draft keep it.
       setDraft((d) => {
-        if (d.trim() !== question) return d;
+        if (d.trim() !== q) return d;
         void kvSet(DRAFT_KEY, '');
         return '';
       });
@@ -81,6 +83,14 @@ export default function AskScreen() {
         e.kind === 'aiOff' ? COPY.aiOff : e.kind === 'offline' ? COPY.offline : e.kind === 'invalid' ? e.message : COPY.server;
       finishAskTurn(id, { status: 'failed', message });
     }
+  };
+
+  const send = () => {
+    if (canSend) void run(question, web);
+  };
+
+  const retry = (turn: AskTurn) => {
+    if (!waiting) void run(turn.question, turn.web);
   };
 
   const newConversation = () => {
@@ -113,9 +123,11 @@ export default function AskScreen() {
               multiline
               maxFontSizeMultiplier={t.maxFontSizeMultiplier}
               accessibilityLabel="Your question"
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
               style={[styles.input, t.type.body, { color: t.colors.text }]}
             />
-            <SendButton enabled={canSend} busy={waiting} onPress={() => void send()} label="Ask" />
+            <SendButton enabled={canSend} busy={waiting} onPress={send} label="Ask" />
           </View>
           {tooLong ? (
             <Text variant="footnote" tone="danger" style={{ paddingHorizontal: t.spacing.lg, paddingBottom: t.spacing.sm }}>
@@ -130,9 +142,11 @@ export default function AskScreen() {
           >
             <View style={styles.flex}>
               <Text variant="callout">Search the web too</Text>
-              <Text variant="footnote" tone="muted">
-                Only used when your notes don&apos;t have the answer. Web results are shown apart.
-              </Text>
+              {focused ? null : (
+                <Text variant="footnote" tone="muted">
+                  Only used when your notes don&apos;t have the answer. Web results are shown apart.
+                </Text>
+              )}
             </View>
             <Switch
               value={web}
@@ -140,7 +154,7 @@ export default function AskScreen() {
                 haptics.selection();
                 setAskWeb(v);
               }}
-              trackColor={{ true: t.colors.accent, false: t.colors.border }}
+              trackColor={{ true: t.colors.accent }}
               accessibilityLabel="Search the web too"
             />
           </View>
@@ -150,7 +164,7 @@ export default function AskScreen() {
       <FlatList
         data={turns}
         keyExtractor={(turn) => turn.id}
-        renderItem={({ item }) => <AskTurnCard turn={item} />}
+        renderItem={({ item }) => <AskTurnCard turn={item} onRetry={waiting ? undefined : () => retry(item)} />}
         ItemSeparatorComponent={() => <View style={{ height: t.spacing.md }} />}
         ListHeaderComponent={
           turns.length ? (

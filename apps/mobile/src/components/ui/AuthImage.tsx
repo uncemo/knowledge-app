@@ -25,9 +25,10 @@ export function AuthImage({ entryId, style, contentFit = 'cover', accessibilityL
   // Keyed by entry, so a new entryId starts clean without resetting state in an effect.
   const [web, setWeb] = useState<{ id: string; uri: string } | null>(null);
   const [failedFor, setFailedFor] = useState<string | null>(null);
-  const failed = failedFor === entryId;
+  // Keyed by token too: a renewed sign-in tries a photo that failed with the old one again.
+  const failed = failedFor === `${entryId}|${token}`;
   const webUri = web?.id === entryId ? web.uri : null;
-  const setFailed = (v: boolean) => setFailedFor(v ? entryId : null);
+  const setFailed = (v: boolean) => setFailedFor(v ? `${entryId}|${token}` : null);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || !token) return;

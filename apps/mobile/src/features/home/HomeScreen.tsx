@@ -22,7 +22,8 @@ const FEED_POLL_MAX_MS = 5 * 60_000;
 export function HomeScreen() {
   const t = useTheme();
   const inputRef = useRef<TextInput>(null);
-  const { send, sendAttachment, busy, sendingIds, boxError } = useSend();
+  const { send, sendAttachment, busy, sendingIds, boxError, clearError } = useSend();
+  const listRef = useRef<FlatList<EntryDetail>>(null);
   const feed = useEntries();
   const entries = useMemo(() => feed.data?.pages.flat() ?? [], [feed.data]);
 
@@ -74,9 +75,18 @@ export function HomeScreen() {
           right={<IconButton icon="settings-outline" accessibilityLabel="Settings" onPress={openSettings} />}
           below={<AiBanner />}
         />
-        <Composer inputRef={inputRef} busy={busy} sendingIds={sendingIds} error={boxError} onSend={() => void send()} onVoice={onVoice} />
+        <Composer
+          inputRef={inputRef}
+          busy={busy}
+          sendingIds={sendingIds}
+          error={boxError}
+          onSend={() => void send().then((ok) => ok && listRef.current?.scrollToOffset({ offset: 0, animated: true }))}
+          onVoice={onVoice}
+          onEdit={clearError}
+        />
       </View>
       <FlatList
+        ref={listRef}
         data={entries}
         keyExtractor={(e) => e.id}
         renderItem={({ item }) => <EntryRow entry={item} />}

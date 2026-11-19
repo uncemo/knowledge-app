@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/src/api/endpoints';
 import { keys } from '@/src/api/hooks';
@@ -30,6 +30,8 @@ export function useSend() {
   const [boxError, setBoxError] = useState<string | null>(null);
   /** Attachments on their way to the server: they cannot be removed from the box meanwhile. */
   const [sendingIds, setSendingIds] = useState<string[]>([]);
+  /** Set when anything in the current send failed, so the caller knows whether it all went. */
+  const failed = useRef(false);
 
   const refreshFeed = useCallback(() => qc.invalidateQueries({ queryKey: keys.entries() }), [qc]);
 
@@ -60,6 +62,7 @@ export function useSend() {
           message = SEND_COPY.uploadServer;
         }
         setBoxError(message);
+        failed.current = true;
         if (discard) removeAttachment(a.id);
         else updateAttachment(a.id, { error: message });
         return true;
@@ -80,27 +83,31 @@ export function useSend() {
         const e = toAppError(err);
         if (e.kind === 'auth') return false;
         setBoxError(e.kind === 'invalid' ? e.message : e.kind === 'offline' ? SEND_COPY.offline : SEND_COPY.couldNotSave);
+        failed.current = true;
         return true;
       }
     },
     [refreshFeed],
   );
 
-  const send = useCallback(async () => {
-    if (busy) return;
+  /** Resolves true when everything in the box was saved. */
+  const send = useCallback(async (): Promise<boolean> => {
+    if (busy) return false;
     const draft = getDraft();
     const message = draft.text.trim();
     const attachments = draft.attachments;
-    if (!message && !attachments.length) return;
+    if (!message && !attachments.length) return false;
     haptics.impactLight();
     setBusy(true);
     setBoxError(null);
+    failed.current = false;
     setSendingIds(attachments.map((a) => a.id));
     try {
       for (const a of attachments) {
-        if (!(await uploadOne(a))) return;
+        if (!(await uploadOne(a))) return false;
       }
-      if (message) await saveText(message);
+      if (message && !(await saveText(message))) return false;
+      return !failed.current;
     } finally {
       setBusy(false);
       setSendingIds([]);
@@ -125,5 +132,8 @@ export function useSend() {
     [busy, uploadOne],
   );
 
-  return { send, sendAttachment, busy, sendingIds, boxError };
+  /** The owner changed the box: an old error no longer applies. */
+  const clearError = useCallback(() => setBoxError(null), []);
+
+  return { send, sendAttachment, busy, sendingIds, boxError, clearError };
 }

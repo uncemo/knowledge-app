@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import type { EntryDetail, FactOut, SuggestionOut } from '@/src/api/types';
@@ -218,9 +218,15 @@ function Original({ entry }: { entry: EntryDetail }) {
 
   return (
     <View style={gap}>
-      <Text variant="body" selectable>
-        {text || 'Note'}
-      </Text>
+      {text ? (
+        <Text variant="body" selectable>
+          {text}
+        </Text>
+      ) : (
+        <Text variant="body" tone="muted">
+          This note has no text.
+        </Text>
+      )}
     </View>
   );
 }
@@ -264,7 +270,13 @@ function StatusBlock({ entry, onRetried }: { entry: EntryDetail; onRetried: () =
   const { unavailable } = useAiStatus();
   const retry = useRetryEntries();
   const [error, setError] = useState<string | null>(null);
-  const [now] = useState(() => Date.now());
+  // Kept current, so a note that has waited long enough switches to the "once the assistant can
+  // get to it" line without leaving the screen.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   if (entry.status === 'done') return null;
 
@@ -283,7 +295,7 @@ function StatusBlock({ entry, onRetried }: { entry: EntryDetail; onRetried: () =
         {pending ? (
           <Text variant="subhead" tone="muted">
             {unavailable
-              ? "The AI isn't set up on your server yet, so this will be filed once it is."
+              ? "The assistant isn't set up on your server yet, so this will be filed once it is."
               : longWait
                 ? 'It will be filed once the assistant can get to it.'
                 : 'This usually takes under a minute.'}

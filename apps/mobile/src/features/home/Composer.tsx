@@ -21,10 +21,12 @@ export type ComposerProps = {
   onSend: () => void;
   /** A finished voice note (already in the box). */
   onVoice: (a: Attachment) => void;
+  /** The text or the attachments changed (clears the box error). */
+  onEdit?: () => void;
 };
 
 /** The one box (DESIGN.md 4.1): attachments, text, tools, Send; or the recording bar. */
-export function Composer({ inputRef, busy, sendingIds = [], error, onSend, onVoice }: ComposerProps) {
+export function Composer({ inputRef, busy, sendingIds = [], error, onSend, onVoice, onEdit }: ComposerProps) {
   const t = useTheme();
   const toast = useToast();
   const draft = useDraft();
@@ -113,7 +115,16 @@ export function Composer({ inputRef, busy, sendingIds = [], error, onSend, onVoi
           keyboardShouldPersistTaps="handled"
         >
           {draft.attachments.map((a) => (
-            <AttachmentChip key={a.id} attachment={a} disabled={sendingIds.includes(a.id)} onRemove={() => removeAttachment(a.id)} />
+            <AttachmentChip
+              key={a.id}
+              attachment={a}
+              photoNumber={photoNumber(draft.attachments, a)}
+              disabled={sendingIds.includes(a.id)}
+              onRemove={() => {
+                removeAttachment(a.id);
+                onEdit?.();
+              }}
+            />
           ))}
         </ScrollView>
       ) : null}
@@ -121,7 +132,10 @@ export function Composer({ inputRef, busy, sendingIds = [], error, onSend, onVoi
       <TextInput
         ref={inputRef}
         value={draft.text}
-        onChangeText={setDraftText}
+        onChangeText={(v) => {
+          setDraftText(v);
+          onEdit?.();
+        }}
         placeholder="Write anything: a thought, who you met, an idea"
         placeholderTextColor={t.colors.textFaint}
         multiline
@@ -129,7 +143,7 @@ export function Composer({ inputRef, busy, sendingIds = [], error, onSend, onVoi
         scrollEnabled
         textAlignVertical="top"
         maxFontSizeMultiplier={t.maxFontSizeMultiplier}
-        accessibilityLabel="Write anything: a note, a question, a correction"
+        accessibilityLabel="Write anything: a thought, who you met, an idea"
         style={[
           t.type.body,
           styles.input,
@@ -253,9 +267,26 @@ function RecordingBar({
   );
 }
 
-function AttachmentChip({ attachment: a, disabled, onRemove }: { attachment: Attachment; disabled: boolean; onRemove: () => void }) {
+/** "Photo 1", "Photo 2"... when the box holds more than one photo, so VoiceOver can tell them apart. */
+function photoNumber(list: Attachment[], a: Attachment): number | null {
+  const photos = list.filter((x) => x.kind === 'photo');
+  return a.kind === 'photo' && photos.length > 1 ? photos.indexOf(a) + 1 : null;
+}
+
+function AttachmentChip({
+  attachment: a,
+  photoNumber: n,
+  disabled,
+  onRemove,
+}: {
+  attachment: Attachment;
+  photoNumber: number | null;
+  disabled: boolean;
+  onRemove: () => void;
+}) {
   const t = useTheme();
-  const name = a.kind === 'voice' ? `Voice note ${formatDuration(a.durationMs ?? 0)}` : a.kind === 'photo' ? 'Photo' : a.name;
+  const photo = n ? `Photo ${n}` : 'Photo';
+  const name = a.kind === 'voice' ? `Voice note ${formatDuration(a.durationMs ?? 0)}` : a.kind === 'photo' ? photo : a.name;
   return (
     <View
       style={[
@@ -266,20 +297,20 @@ function AttachmentChip({ attachment: a, disabled, onRemove }: { attachment: Att
           borderColor: a.error ? t.colors.danger : 'transparent',
         },
       ]}
-      accessible
-      accessibilityLabel={`${name}${a.error ? `. ${a.error}` : ''}`}
     >
-      {a.kind === 'photo' ? (
-        <Image source={{ uri: a.uri }} style={[styles.thumb, { borderRadius: 6 }]} contentFit="cover" />
-      ) : (
-        <View style={[styles.thumb, styles.thumbIcon, { backgroundColor: t.colors.surface, borderRadius: 6 }]}>
-          <Icon name={a.kind === 'pdf' ? 'document-text-outline' : 'mic-outline'} size={16} color={t.colors.textMuted} />
-        </View>
-      )}
-      <Text variant="footnote" numberOfLines={1} style={styles.chipName}>
-        {name}
-      </Text>
-      {a.error ? <Icon name="alert-circle" size={14} color={t.colors.danger} /> : null}
+      <View style={styles.chipInfo} accessible accessibilityLabel={`${name}${a.error ? `. ${a.error}` : ''}`}>
+        {a.kind === 'photo' ? (
+          <Image source={{ uri: a.uri }} style={[styles.thumb, { borderRadius: 6 }]} contentFit="cover" />
+        ) : (
+          <View style={[styles.thumb, styles.thumbIcon, { backgroundColor: t.colors.surface, borderRadius: 6 }]}>
+            <Icon name={a.kind === 'pdf' ? 'document-text-outline' : 'mic-outline'} size={16} color={t.colors.textMuted} />
+          </View>
+        )}
+        <Text variant="footnote" numberOfLines={1} style={styles.chipName}>
+          {name}
+        </Text>
+        {a.error ? <Icon name="alert-circle" size={14} color={t.colors.danger} /> : null}
+      </View>
       <IconButton icon="close" size={16} tone="muted" accessibilityLabel={`Remove ${name}`} onPress={onRemove} disabled={disabled} style={styles.remove} />
     </View>
   );
@@ -292,7 +323,8 @@ const styles = StyleSheet.create({
   thumb: { width: 32, height: 32 },
   thumbIcon: { alignItems: 'center', justifyContent: 'center' },
   chipName: { flexShrink: 1 },
-  remove: { width: 36, height: 44 },
+  remove: { width: 44, height: 44 },
+  chipInfo: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
   input: { outlineStyle: 'none' } as object,
   tools: { flexDirection: 'row', alignItems: 'center', minHeight: 52 },
   toolGroup: { flexDirection: 'row', alignItems: 'center', minWidth: 132 },

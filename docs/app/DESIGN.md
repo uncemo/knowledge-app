@@ -167,116 +167,72 @@ Shared state copy (use exactly):
 | Stale data while offline | keep showing cached data, with an `Offline` pill in the header | none |
 | AI not set up (banner) | "The assistant isn't set up on your server yet." | none |
 
-### 4.0 Setup (`app/setup.tsx`, foundation)
+### 4.0 Sign in (`app/setup.tsx`, foundation)
 
-Purpose: connect the app to the owner's server. Shown when no token is stored, after a 401, and
-after Sign out.
+Purpose: sign the owner in. Shown when there is no session, after a 401, and after Sign out.
 
-Layout top to bottom: app name "Knowledge" (`largeTitle`), line "Connect to your server." (`textMuted`),
-field **Server address** (prefilled from stored value, else `EXPO_PUBLIC_SERVER_URL`, else empty;
-placeholder `https://your-server.example.com`; URL keyboard, no autocapitalise, no autocorrect),
-field **Token** (secure entry, placeholder "Paste your token", eye toggle IconButton), primary
-button **Connect** (full width, disabled until both fields non-empty), footnote "Your token is
-stored only on this device."
+Layout top to bottom: app name "Knowledge" (`largeTitle`), one line in `textMuted`, then three
+ways in, one per full-width Button: **Continue with Apple**, **Continue with Google**, and
+**Continue with email** (an email field; the server sends a sign-in link, and opening it on the
+phone finishes the sign-in through `app/auth.tsx`). Loading text is "Signing in..." / "Sending..."
+with a small spinner. Errors appear under the button that failed, in danger text and plain words.
 
-On Connect: trim; strip trailing `/`; add `https://` if no scheme (keep `http://` if typed).
-1. `GET /health`. Network failure → error under the address field: "Can't reach that address. Check
-   it and your connection." Non-200 or body not `{status:"ok"}` → "That address answered, but it
-   isn't a Knowledge server."
-2. `GET /entries?limit=1` with the token. 401 → error under the token field: "That token wasn't
-   accepted." 5xx → "The server had a problem. Try again in a moment." Network → as step 1.
-3. 200 → store address and token (`expo-secure-store` on native, `localStorage` on web), clear the
-   query cache, `router.replace('/')`.
+On success: clear the query cache and `router.replace('/')`.
 
-Button shows "Checking..." with a small spinner while running. After a 401 elsewhere, Setup opens
-with the address kept, the token empty, and a banner: "Your token wasn't accepted. Enter it again."
+**Development only**: the old form with **Server address** and **Token** (placeholder "Paste your
+token", **Connect**, "Your token is stored only on this device.") is still reachable in
+development builds, for a self-hosted server. It checks `GET /health`, then `GET /entries?limit=1`
+with the token: "Can't reach that address. Check it and your connection.", "That address answered,
+but it isn't a Knowledge server.", "That token wasn't accepted." It is never shown to someone
+signing in with an account.
 
 ### 4.1 Home (`app/(tabs)/index.tsx`, builder HOME)
 
-Purpose: put anything in; see what the agent did; see recent notes.
+Purpose: a notebook. Put anything in; see recent notes being filed. Home only files notes: there
+are no chat answers here. Questions go on the Ask tab (4.8).
 
-Layout top to bottom (one scroll, newest first everywhere):
-1. **Header**: "Knowledge" (`largeTitle`). Right: IconButton `create-outline` "New conversation"
-   (only when the session has turns and nothing is being sent; clears the session turns, not the
-   feed), IconButton
-   `settings-outline` → Settings. Under the title, the AI banner when AI is known to be not set up.
-2. **The box** (Card, sticky at the top of the scroll):
-   - Attachment chips row (only when there are attachments): thumbnail or icon, name, remove (x).
-   - Multiline TextInput, placeholder "Write anything: a note, a question, a correction",
-     grows to 6 lines then scrolls; `autoFocus` false.
+Layout top to bottom (newest first everywhere):
+1. **Header**: "Knowledge" (`largeTitle`). Right: IconButton `settings-outline` → Settings. Under
+   the title, the assistant banner when it is known to be not set up.
+2. **The box** (Card, fixed at the top; the feed scrolls under it):
+   - Attachment chips row (only when there are attachments): thumbnail or icon, name, remove (x,
+     44 pt). Several photos are named "Photo 1", "Photo 2"... for VoiceOver.
+   - Multiline TextInput, placeholder and VoiceOver label "Write anything: a thought, who you met,
+     an idea", grows to 6 lines then scrolls; `autoFocus` false.
    - Tool row: IconButtons `camera-outline` (Camera), `image-outline` (Photos), `document-outline`
      (PDF), `mic-outline` (Voice). Right: Send button (SendButton: 34 pt accent circle with
      `arrow-up` in a 44 pt hit area, shared with Ask), disabled when there is no text and no
-     attachment, and while sending. While sending, only Send and the mic wait: the box and the
-     attach buttons stay usable so the next thought can be written down. On 2xx exactly the sent
-     words leave the box; anything typed after them stays.
-3. **This conversation** (only when there are turns): AgentTurn cards, newest first.
-4. **Recent**: section title "Recent", then EntryRows from `GET /entries` (infinite, 30 per page).
-   Footer: "Load more" handled by end-reached; end of list shows nothing.
+     attachment. While sending it shows a spinner and only Send and the mic wait: the box and the
+     attach buttons stay usable so the next thought can be written down.
+   - An error from the last send shows under the box in danger text; it clears as soon as the
+     text is edited or an attachment is removed.
+3. **Recent**: section title "Recent", then EntryRows from `GET /entries` (infinite, 30 per page).
+   After a successful send the feed scrolls to the top, where the new note appears.
 
 States:
-- First launch (no entries, no turns): under the box, EmptyState icon `sparkles-outline`,
-  title "Start with anything", body "Write a thought, who you met, an idea, or a question. Add a
-  photo, a PDF or a voice note. It will be filed for you."
+- First launch (no entries): under the box, EmptyState icon `sparkles-outline`, title "Start with
+  anything", body "Write a thought, who you met, or an idea. Add a photo, a PDF or a voice note.
+  It will be filed for you."
 - Feed loading: 3 EntryRow skeletons. Feed error: inline ErrorState in the Recent section only;
   the box always works.
-- Long content: EntryRow text clamps to 3 lines; reply text never clamps.
+- Long content: EntryRow text clamps to 3 lines.
 
 #### What Send does
 
-Decide by content, in this order:
-1. **Attachments first**, one `POST /capture/file` each, in order. Each becomes a turn line
-   "Saving photo..." → EntryRow with status (polled).
+1. **Attachments first**, one `POST /capture/file` each, in order. Each chip leaves the box when
+   its upload is accepted, and the note shows up in Recent with its status (polled).
 2. **Text that is only a link** (trimmed text matches `^https?://\S+$`): `POST /capture {url}`.
-   Turn shows the user's link and a line "Saving the link. It will be read and filed." plus the
-   EntryRow (polled).
-3. **Other text**: `POST /agent { message, history, web: false }`.
+3. **Other text**: `POST /capture {text}`.
 
-Draft rule: the text and attachments stay in the box until their request returns 2xx. Each
-attachment chip disappears when its upload is accepted; the text clears when `/agent` or
-`/capture` accepts it. The draft is saved to device storage on every change (debounced 500 ms) and
-restored on launch.
+Draft rule: the text and attachments stay in the box until their request returns 2xx; on 2xx
+exactly the sent words leave the box, anything typed after them stays. The draft is saved to
+device storage on every change (debounced 500 ms) and restored on launch. Nothing is resent
+automatically.
 
-While waiting for `/agent`: the new turn shows the owner's message and a "Thinking..." line with
-three-dot animation. Send and the mic are disabled; the box stays editable. After 10 s the line becomes "Still working...".
-
-`/agent` outcomes:
-| Result | What the owner sees |
-|---|---|
-| 200 | AgentTurn: reply, did, filing, sources, pending (below) |
-| 503 | Fall back: `POST /capture {text}`. On 202, the turn shows: "Saved as a note. The assistant isn't set up yet, so it will be filed once it is." + EntryRow. Set AI-unavailable flag. |
-| 5xx other | Fall back the same way; copy: "Saved as a note. The assistant couldn't answer just now." |
-| timeout / network | No fallback (the server may have it). Turn shows "No answer. Your text is still in the box." with buttons **Try again** (resend) and **Save as note** (`/capture`). Draft is kept. |
-| 422 (string) | Show `detail` under the box; draft kept |
-| 401 | Go to Setup; draft kept on device |
-If the fallback `/capture` also fails: "Couldn't save. Your text is still in the box." Draft kept.
-
-#### AgentTurn card (top to bottom)
-
-1. Owner's message (`accentSoft` bubble, right-aligned, max 85% width; long text clamps to 6 lines
-   with "Show more").
-2. **Reply** (`body`, CitedText): `[E3]` markers become numbered SourceChips inline (1, 2, ... in
-   order of first appearance); other bracket handles like `[O2]`, `[A1]` are removed.
-3. **Done** (only if `did` non-empty): each item a row with `checkmark-circle` (success) and the text.
-4. **Filing** (only if `saved_entry_ids` non-empty): one compact EntryRow per id, polled with
-   `GET /entries/{id}` until `done`/`failed` (see API.md). When done, the row shows the pages it
-   touched as ThingChips.
-5. **Sources** (only if `sources` non-empty): "From your notes", SourceChips numbered as in the reply.
-6. **Questions waiting for you** (one ConfirmBar per `pending` suggestion):
-   - Question: the suggestion `title` ("Merge "Zed K." into "Zed Kaya"?"), body below in subhead.
-   - Buttons: **Yes, merge** / **Yes, delete** (danger) and **No** (secondary).
-   - Yes → `POST /suggestions/{id}/accept`, button shows a spinner, others disabled. On 200: bar
-     becomes a done row "Merged." / "Deleted." with check; invalidate everything. On 409: show
-     `detail`, keep No. On 503: "The assistant isn't set up yet, so this can't be done now. It is
-     waiting in Suggestions." On 404: "Already decided."
-   - No → `POST /suggestions/{id}/dismiss`; on 200 bar becomes "Left as it is."
-   - Not answered: it stays in the Suggestions tab too.
-
-Turn history sent to `/agent`: the last 20 turns (user + assistant messages) of this session, from
-turns that reached the agent (fallback turns are left out). Assistant content = `reply`, plus
-`"\n\nDone: " + did.join("; ")` when `did` is non-empty, plus "\n\n(The owner said yes.)" or
-"(The owner said no.)" after a decision. Empty turns skipped. Session = until "New conversation"
-or the app process ends (kept in memory, not on disk).
+Errors (under the box, draft kept): network "Can't reach your server. Your text is still in the
+box."; other "Couldn't save. Your text is still in the box."; 422 shows the server's `detail`; 401
+goes to sign in with the draft kept on the device. When the assistant is not set up, notes are
+still saved and wait to be filed (4.2).
 
 #### Inputs
 
@@ -351,13 +307,13 @@ Layout:
 1. Header "Browse", right IconButton `pricetags-outline` → Tags.
 2. SearchField, placeholder "Search names", 250 ms debounce, clear button.
 3. Filter chips, one row, horizontally scrollable, single select:
-   **All main** · People · Companies · Ideas · Events · Talks · Photos · PDFs · Places · Opinions · Other.
-   Mapping: All main `main=true`; People `type=person`; Companies `company`; Ideas `idea`;
+   **Main** · People · Companies · Ideas · Events · Talks · Photos · PDFs · Places · Opinions · Other.
+   Mapping: Main `main=true`; People `type=person`; Companies `company`; Ideas `idea`;
    Events `event`; Talks `talk`; Photos `photo`; PDFs `pdf`; Places `place`; Opinions `opinion`;
    Other `main=false` minus types event, talk, photo, pdf, place, opinion, day (client filter).
 4. Results: ObjectRows (sorted by name as the server sends them), infinite scroll, 50 per page
    (200 for Other, because of the client filter). Photos filter shows a 3-column grid of tiles.
-5. When searching with **All main**: main results first, then a section "Also found" with
+5. When searching with **Main**: main results first, then a section "Also found" with
    attached matches (`main=false&q=...`, days removed), max 20.
 
 Days are never listed. Events and talks show their date in the row subtitle; talk rows show the
@@ -365,7 +321,7 @@ Days are never listed. Events and talks show their date in the row subtitle; tal
 
 States: empty map: EmptyState `search-outline` "Nothing here yet" / "Pages appear as you add notes
 on Home." Empty filter: "No {plural label} yet." Search no match: "Nothing called "{q}"." / "Try a
-shorter name, or ask on the Ask tab." Loading: 8 ObjectRow skeletons.
+shorter name, or ask on the Ask tab." with a Button **Ask instead** → the Ask tab. Loading: 8 ObjectRow skeletons.
 
 ### 4.5 Page of an object (`app/thing/[id].tsx`, builder BROWSE)
 
@@ -382,14 +338,15 @@ Purpose: everything known about one object. No edit controls of any kind.
 - Tags: TagChips, wrapping.
 - Photo object: the image (AuthImage, 4:3, cover) right under the header; tap → file viewer.
   PDF object: button **Open PDF**.
-- Shortcuts row (Buttons, secondary, small): **Tell the agent** (`chatbubble-outline`) →
-  `tellAgent(name)` = Home with prefill `About {name}: `; **Ideas from this** (`bulb-outline`) →
+- Shortcuts row (Buttons, secondary, small): **Add a note** (`create-outline`) →
+  Home with prefill `About {name}: ` and the box focused; **Ideas from this** (`bulb-outline`) →
   `POST /things/{id}/suggest {mode:"ideas"}`; **Who's relevant** (`people-outline`) →
   `{mode:"people"}`. On the Assistant's page, the two suggest shortcuts are hidden.
-  - While running: the button shows "Thinking...", others disabled.
+  - While running: the button shows "Thinking...", the other suggest button is disabled; **Add a
+    note** always works.
   - Result: an inline block under the row, "New suggestions" with SuggestionCards (same decisions
-    as the Suggestions tab), or "Nothing new right now." (fades after 4 s). 503 → AI banner text in
-    the block.
+    as the Suggestions tab), or "Nothing new right now." (fades after 4 s). 503 → the banner text
+    "The assistant isn't set up on your server yet." in the block.
 
 **Sections, in this fixed order, each hidden when empty, title with count ("Talks 4")**
 1. **Notes**: `facts`. FactRow: text; date range if any; origin `web` → a line "From the web ·
@@ -453,6 +410,8 @@ States: first use: EmptyState `chatbubble-ellipses-outline` "Ask your notes" / "
 did Zed say about Nimbus? Who do I know in payments?" 503: question stays in the box, turn shows
 "The assistant isn't set up on your server yet, so questions can't be answered. You can still
 browse everything." Network: "Can't reach your server. Your question is still in the box."
+Errors are in danger text, and a failed turn has a **Try again** button that asks the same question
+again and replaces the failed turn.
 
 ### 4.9 Map (`app/(tabs)/map.tsx`, builder MORE)
 
@@ -469,8 +428,8 @@ and cache, file plan). In short:
 - Pages keep their place: positions are cached on the device and new pages are placed next to
   their neighbours; the map is never reshuffled. The cached map shows at once, then refreshes.
 - "Find a page" at the top flies to a page and focuses it. Tapping a bubble focuses it (it and its
-  neighbours stay bright, the rest dims) with the PeekCard at the bottom; "See everything" opens
-  the NodeCard. Tap empty space to clear.
+  neighbours stay bright, the rest dims) with the PeekCard at the bottom; **Quick look** opens
+  the NodeCard and **Open page** opens the full page. Tap empty space to clear.
 - 0 pages: EmptyState `git-network-outline` "Your map is empty" / "Pages and lines appear here
   as you add notes."
 
@@ -478,7 +437,7 @@ and cache, file plan). In short:
 
 Layout:
 1. Header "Suggestions". Right: Button (small, secondary) **Look for new ones** (`sparkles-outline`)
-   → `POST /suggestions/run`; while running "Looking..."; result toast "Found 3 new ones." or
+   → `POST /suggestions/run` (under 400 pt wide the label is just **Look**); while running "Looking..."; result toast "Found 3 new ones." or
    "Nothing new this time."; 503 → toast "The assistant isn't set up on your server yet."
 2. Segmented: **New** (`status=pending`) · **Saved** (`status=saved`).
 3. SuggestionCards, newest first. Pull to refresh.
@@ -501,7 +460,7 @@ SuggestionCard (shared component, see 5):
   - delete: **Delete** (danger) · **Keep it** (plain).
 - Destructive accept (Merge, Delete) needs a second tap in the card: the first tap replaces the
   button row with a ConfirmBar (dangerSoft): "Merge these two pages?" / "Delete this page?" with
-  **Yes, merge** / **Yes, delete** and **Cancel**. Cancel or 6 s of no action restores the row.
+  **Yes, merge** / **Yes, delete** and **Cancel**. Cancel or 6 s of no action (30 s with VoiceOver on) restores the row.
 - While a request runs: the tapped button shows a spinner, all buttons in the card are disabled.
 - On 200: the card collapses out with "Accepted." / "Dismissed." / "Saved." for 1 s first.
   Accept on an idea: the collapsed line is "Added. Open page" linking to the new idea (find it by
@@ -518,8 +477,9 @@ suggestion to come back to it."
 ### 4.11 Settings (`app/settings.tsx`, builder MORE)
 
 Sections (grouped list rows):
-1. **Server**: "Address" (value, selectable), "Token" (`••••` + last 4), "Status" ("Connected" /
-   "Can't reach it", from `GET /health`). No edit fields here; to change, use Sign out.
+1. **Server** (**Account** when signed in with an account): "Address" (value, selectable), "Token"
+   (`••••` + last 4) or "Signed in as", "Status" ("Connected" / "Can't reach it", from `GET /health`;
+   tap to check again). No edit fields here; to change, use Sign out.
 2. **The assistant**: row **Tidy now** → `POST /agent/tidy`; while running "Tidying..."; result
    inline list of what it did, or "Nothing needed tidying."; 503 → "The assistant isn't set up on
    your server yet." Row **Try failed notes again** → `POST /entries/retry` → toast "{n} notes will
@@ -529,7 +489,8 @@ Sections (grouped list rows):
    lists what it did here."
 4. **About**: "Version {expo-constants version} ({build})".
 5. **Sign out** (danger text row). Tap → inline ConfirmBar "Sign out of this server? Your notes stay
-   on the server." **Sign out** / **Cancel**. Clears the token, the query cache and the session
+   on the server." (with an account: "Sign out?" / "Your notes stay saved. Sign in again with
+   Apple, Google or email.") **Sign out** / **Cancel**. Clears the token, the query cache and the session
    turns, keeps the address, goes to Setup.
 
 ## 5. Component inventory (`src/components/ui/**`, foundation)

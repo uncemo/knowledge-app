@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GRAPH_LIMIT, useGraph } from '@/src/api';
-import { EmptyState, ErrorState, Icon, ObjectRow, SearchField, Text } from '@/src/components/ui';
+import { EmptyState, ErrorState, Icon, ObjectRow, SearchField, Text, useKeyboardHeight } from '@/src/components/ui';
 import { fullName, peekCounts } from '@/src/features/more/graph/focus';
 import { placeGraph } from '@/src/features/more/graph/layoutEngine';
 import { readCamera, readSnapshot, saveCamera, saveSnapshotSoon, type CachedMap } from '@/src/features/more/graph/mapCache';
@@ -27,6 +27,9 @@ const NO_FRESH: ReadonlySet<number> = new Set();
 export default function MapScreen() {
   const t = useTheme();
   const safe = useSafeAreaInsets();
+  // The keyboard covers the tab bar (49 pt + the home indicator), so only the rest overlaps the map.
+  const keyboard = useKeyboardHeight();
+  const keyboardInset = keyboard > 0 ? Math.max(0, keyboard - (49 + safe.bottom)) + 8 : 0;
   const reduceMotion = useReduceMotion();
   const graphQ = useGraph();
 
@@ -283,7 +286,7 @@ export default function MapScreen() {
           ) : null}
 
           {searching ? (
-            <View style={[styles.results, { top: barBottom, paddingHorizontal: t.spacing.gutter }]} pointerEvents="box-none">
+            <View style={[styles.results, { top: barBottom, bottom: keyboardInset, paddingHorizontal: t.spacing.gutter }]} pointerEvents="box-none">
               <ScrollView
                 keyboardShouldPersistTaps="handled"
                 style={[

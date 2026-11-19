@@ -107,7 +107,7 @@ export type BrowseFilter =
   | 'other';
 
 export const BROWSE_FILTERS: { value: BrowseFilter; label: string }[] = [
-  { value: 'main', label: 'All main' },
+  { value: 'main', label: 'Main' },
   { value: 'person', label: 'People' },
   { value: 'company', label: 'Companies' },
   { value: 'idea', label: 'Ideas' },

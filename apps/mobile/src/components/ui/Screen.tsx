@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { SafeAreaView, type Edge } from 'react-native-safe-area-context';
 import { useTheme } from '@/src/theme';
@@ -17,6 +17,8 @@ export type ScreenProps = {
   contentContainerStyle?: StyleProp<ViewStyle>;
   style?: StyleProp<ViewStyle>;
   testID?: string;
+  /** The ScrollView (with `scroll`), e.g. to bring something at the bottom into view. */
+  scrollRef?: Ref<ScrollView>;
 };
 
 /** Safe area, background, 16 pt gutter, content max 680 wide and centred (DESIGN.md 3). */
@@ -31,6 +33,7 @@ export function Screen({
   contentContainerStyle,
   style,
   testID,
+  scrollRef,
 }: ScreenProps) {
   const t = useTheme();
   const inner: ViewStyle = {
@@ -43,6 +46,7 @@ export function Screen({
     <SafeAreaView edges={edges} style={[styles.fill, { backgroundColor: t.colors.bg }, style]} testID={testID}>
       {scroll ? (
         <ScrollView
+          ref={scrollRef}
           style={styles.fill}
           contentContainerStyle={[inner, { paddingBottom: t.spacing.xxxl }, contentContainerStyle]}
           keyboardShouldPersistTaps={keyboardShouldPersistTaps}
