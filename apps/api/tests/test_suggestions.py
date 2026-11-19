@@ -345,3 +345,87 @@ async def test_a_look_that_found_nothing_is_not_repeated_every_few_minutes(db, a
     await suggest_if_due(session_factory, svc, every_hours=24)  # collected
     await suggest_if_due(session_factory, svc, every_hours=24)
     assert len(svc.suggester.submitted) == 1
+
+
+async def test_accepting_the_same_idea_twice_at_once_makes_one_page(db, session_factory, services, add):
+    import asyncio
+
+    from app.services.suggestions import accept
+
+    await build(add)
+    zed = await db.scalar(select(Thing).where(Thing.name == "Zed"))
+    s = Suggestion(kind="idea", title="Big idea", status="pending",
+                   payload={"thing_ids": [str(zed.id)]}, source_thing_ids=[zed.id])
+    db.add(s)
+    await db.commit()
+
+    async def tap():
+        async with session_factory() as session:
+            await accept(session, services(None), await session.get(Suggestion, s.id))
+
+    await asyncio.gather(tap(), tap())
+    assert await db.scalar(select(func.count()).select_from(Thing).where(Thing.name == "Big idea")) == 1
+
+
+async def test_accepting_a_duplicate_whose_page_is_gone_is_a_conflict(client, db):
+    import uuid as _uuid
+
+    a = Thing(name="A", type="person", aliases=[], name_keys=["a"])
+    db.add(a)
+    await db.commit()
+    s = Suggestion(kind="duplicate", title="?", status="pending",
+                   payload={"thing_ids": [str(_uuid.uuid4()), str(a.id)]})
+    db.add(s)
+    await db.commit()
+
+    response = await client.post(f"/suggestions/{s.id}/accept")
+    assert (response.status_code, response.json()["detail"]) == (
+        409, "One of the things in this suggestion no longer exists"
+    )
+    assert await db.scalar(select(Suggestion.status).where(Suggestion.id == s.id)) == "pending"
+
+
+async def test_accepting_a_connection_already_drawn_does_not_draw_it_twice(client, add, db):
+    await build(add)
+    zed = await db.scalar(select(Thing).where(Thing.name == "Zed"))
+    quill = await db.scalar(select(Thing).where(Thing.name == "Quill"))
+    db.add(Link(source_thing_id=quill.id, target_thing_id=zed.id, relation="might know", origin="user"))
+    s = Suggestion(kind="link", title="Zed → might know → Quill", status="pending",
+                   payload={"source_id": str(zed.id), "target_id": str(quill.id), "relation": "might know"})
+    db.add(s)
+    await db.commit()
+
+    assert (await client.post(f"/suggestions/{s.id}/accept")).json()["status"] == "accepted"
+    assert await db.scalar(select(func.count()).select_from(Link).where(Link.relation == "might know")) == 1
+
+
+async def test_a_merge_waits_for_a_filing_in_progress_and_keeps_what_it_added(db, session_factory):
+    import asyncio
+
+    from app.db import lock_map
+    from app.services.merge import merge_things
+
+    keep = Thing(name="Selin", type="person", aliases=[], name_keys=["selin"])
+    drop = Thing(name="Selin Y", type="person", aliases=[], name_keys=["selin y"])
+    db.add_all([keep, drop])
+    await db.commit()
+
+    filing = session_factory()
+    await lock_map(filing)  # as _file_entry does
+    filing.add(Fact(thing_id=drop.id, text="Moved to Berlin", origin="user"))
+    await filing.flush()
+
+    async def merge():
+        async with session_factory() as s:
+            await merge_things(s, await s.get(Thing, keep.id), await s.get(Thing, drop.id))
+            await s.commit()
+
+    merging = asyncio.create_task(merge())
+    await asyncio.sleep(0.3)
+    assert not merging.done()  # waiting for the filing
+    await filing.commit()
+    await filing.close()
+    await merging
+
+    moved = await db.scalar(select(Fact).where(Fact.text == "Moved to Berlin"))
+    assert moved is not None and moved.thing_id == keep.id

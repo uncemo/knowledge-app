@@ -11,7 +11,13 @@ from app.models import Suggestion, Thing
 from app.routers.ask import ai_services, maybe_ai_services
 from app.schemas import MergeIn, SuggestIn, SuggestionOut, ThingProfile
 from app.services.merge import merge_things
-from app.services.suggestions import accept, run_suggestions, set_status, suggestion_out
+from app.services.suggestions import (
+    accept,
+    run_suggestions,
+    set_status,
+    suggestion_out,
+    suggestion_outs,
+)
 from app.services.things import thing_profile
 
 router = APIRouter()
@@ -46,13 +52,13 @@ async def feed(
     if kind:
         stmt = stmt.where(Suggestion.kind == kind)
     rows = await db.scalars(stmt.order_by(Suggestion.created_at.desc()).limit(limit))
-    return [await suggestion_out(db, s) for s in rows.all()]
+    return await suggestion_outs(db, list(rows.all()))
 
 
 @router.post("/suggestions/run", response_model=list[SuggestionOut])
 async def run(db: AsyncSession = Depends(get_db), services: Services = Depends(ai_services)):
     """Look across the map now. The server also does this by itself once a day."""
-    return [await suggestion_out(db, s) for s in await run_suggestions(db, services)]
+    return await suggestion_outs(db, await run_suggestions(db, services))
 
 
 @router.post("/suggestions/{suggestion_id}/accept", response_model=SuggestionOut)
@@ -101,7 +107,7 @@ async def suggest_from_thing(
     if thing is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
     made = await run_suggestions(db, services, focus=thing, mode=body.mode)
-    return [await suggestion_out(db, s) for s in made]
+    return await suggestion_outs(db, made)
 
 
 @router.post("/things/merge", response_model=ThingProfile)
@@ -112,6 +118,9 @@ async def merge(body: MergeIn, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
     if keep.id == drop.id:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Pick two different pages")
-    kept = await merge_things(db, keep, drop)
+    try:
+        kept = await merge_things(db, keep, drop)
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found") from exc
     await db.commit()
     return await thing_profile(db, kept)

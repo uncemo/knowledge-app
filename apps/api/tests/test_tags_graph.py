@@ -107,3 +107,48 @@ async def test_big_answers_come_compressed(client, add):
     r = await client.get("/graph", headers={"Accept-Encoding": "gzip"})
     assert r.status_code == 200 and r.headers.get("content-encoding") == "gzip"
     assert len(r.json()["nodes"]) == 5  # the client unpacks it as usual
+
+
+async def test_two_requests_making_the_same_new_tag_share_it(session_factory):
+    import asyncio
+
+    from app.services.tags import TagBook
+
+    first = session_factory()
+    [mine] = await TagBook(first, []).resolve(["Rowing"])  # made, not yet committed
+
+    async def other():
+        async with session_factory() as s:
+            [theirs] = await TagBook(s, []).resolve(["rowing"])
+            await s.commit()
+            return theirs.id
+
+    waiting = asyncio.create_task(other())
+    await asyncio.sleep(0.3)  # it waits for the first request instead of failing
+    await first.commit()
+    await first.close()
+    assert await waiting == mine.id
+
+
+async def test_an_unchanged_graph_is_answered_with_304(client, add, db):
+    from sqlalchemy import select
+
+    from app.models import Thing
+
+    await build(add)
+    first = await client.get("/graph")
+    etag = first.headers["etag"]
+    assert etag.startswith('W/"')
+
+    again = await client.get("/graph", headers={"If-None-Match": etag})
+    assert (again.status_code, again.content, again.headers["etag"]) == (304, b"", etag)
+    other_filter = await client.get("/graph", params={"tags": "friends"}, headers={"If-None-Match": etag})
+    assert other_filter.status_code == 200
+
+    zed = await db.scalar(select(Thing).where(Thing.name == "Zed"))
+    zed.name = "Zed K"
+    await db.commit()
+    changed = await client.get("/graph", headers={"If-None-Match": etag})
+    assert changed.status_code == 200 and changed.headers["etag"] != etag
+    assert "Zed K" in {n["name"] for n in changed.json()["nodes"]}
+    assert first.json()["edges"] == changed.json()["edges"]  # same shape as before

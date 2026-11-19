@@ -1,11 +1,23 @@
+import logging
 from functools import lru_cache
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 EMBEDDING_DIM = 1024  # fixed by the vector(1024) columns in migrations/0001_init.sql
 DEV_API_TOKEN = "dev-token-change-me"
+
+log = logging.getLogger(__name__)
+
+
+def _known_timezone(name: str) -> bool:
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return False
+    return True
 
 
 class Settings(BaseSettings):
@@ -99,6 +111,19 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
+
+    @model_validator(mode="after")
+    def _check_timezone(self) -> "Settings":
+        """A misspelt TIMEZONE would make every entry fail to file."""
+        if self.timezone and not _known_timezone(self.timezone):
+            if self.is_production:
+                raise ValueError(
+                    f"TIMEZONE {self.timezone!r} is not a timezone name; use one like Europe/London, "
+                    "or leave it empty for the server's own"
+                )
+            log.warning("TIMEZONE %r is not a timezone name; using the local timezone", self.timezone)
+            self.timezone = ""
+        return self
 
     @model_validator(mode="after")
     def _refuse_unsafe_production(self) -> "Settings":

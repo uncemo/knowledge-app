@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import Services
 from app.ai.agent import SYSTEM_PROMPT, TOOLS, WEB_SEARCH_TOOL
 from app.ai.ask import render_ask
+from app.db import lock_map
 from app.models import Entry, Fact, Link, Suggestion, Tag, Thing, link_tags, thing_tags, utcnow
 from app.schemas import AskSource
 from app.services.ask import cited_sources, gather
@@ -370,6 +371,8 @@ class _Run:
             await self.session.execute(
                 delete(thing_tags).where(thing_tags.c.thing_id == thing.id, thing_tags.c.tag_id.in_(ids))
             )
+        if added or gone:
+            thing.updated_at = utcnow()  # its tags are part of the page
         await self.session.commit()
         parts = []
         if added:
@@ -381,8 +384,15 @@ class _Run:
         self.did.append(f"Tags on {thing.name}: " + "; ".join(parts))
         return "Done."
 
-    async def _ask(self, kind: str, key: str, title: str, body: str, payload: dict, things: list[Thing]) -> str:
+    async def _ask(
+        self, kind: str, key: str, title: str, body: str, payload: dict, things: list[Thing], again: bool = False
+    ) -> str:
         suggestion = await self.session.scalar(select(Suggestion).where(Suggestion.dedupe_key == key))
+        if suggestion is not None and suggestion.status == "dismissed" and not again:
+            raise ToolError(
+                "The user already said no to this before. Nothing was recorded or changed. Do not ask again "
+                "on your own. Only if the user's own message now asks for it, call this again with again=true."
+            )
         if suggestion is None:
             suggestion = Suggestion(id=uuid.uuid4(), kind=kind, dedupe_key=key)
             self.session.add(suggestion)
@@ -400,7 +410,7 @@ class _Run:
             "what would happen and ask them to confirm."
         )
 
-    async def ask_merge(self, keep: str, drop: str) -> str:
+    async def ask_merge(self, keep: str, drop: str, again: bool = False) -> str:
         kept, dropped = await self.thing(keep), await self.thing(drop)
         if kept.id == dropped.id:
             raise ToolError("Those are the same object.")
@@ -412,9 +422,10 @@ class _Run:
             "Everything on both pages is kept on one page.",
             {"thing_ids": [str(dropped.id), str(kept.id)]},  # [the one that goes, the one that stays]
             [dropped, kept],
+            again,
         )
 
-    async def ask_delete(self, object: str) -> str:  # noqa: A002
+    async def ask_delete(self, object: str, again: bool = False) -> str:  # noqa: A002
         thing = await self.thing(object)
         if thing.is_self or thing.is_agent:
             raise ToolError("That page cannot be deleted.")
@@ -431,6 +442,7 @@ class _Run:
             f"This removes the page with its {notes} notes and {lines} lines. It cannot be undone.",
             {"thing_id": str(thing.id)},
             [thing],
+            again,
         )
 
     async def confirm(self, action: str) -> str:
@@ -464,6 +476,8 @@ class _Run:
         if tool is None:
             raise ToolError(f"There is no tool called {name}.")
         try:
+            if name in _EDITS:
+                await lock_map(self.session)  # never halfway through an entry being filed
             return await tool(**arguments)
         except ToolError:
             await self.session.rollback()
@@ -478,6 +492,10 @@ class _Run:
 
 
 _TOOL_NAMES = {tool["name"] for tool in TOOLS}
+# The tools that change the map. confirm takes the lock itself, in accept.
+_EDITS = {
+    "add_info", "change_info", "remove_info", "rename", "add_line", "change_line", "remove_line", "tag",
+}
 
 
 async def run_agent(

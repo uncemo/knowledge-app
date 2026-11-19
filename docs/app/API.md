@@ -37,7 +37,7 @@ below is copied from there. If this file and the code ever disagree, the code wi
 | 409 | `POST /suggestions/{id}/accept` could not be carried out (`detail` says why, e.g. "One of the things in this suggestion no longer exists", "That page cannot be deleted") | Show `detail` in the card, keep the card, offer Dismiss |
 | 413 | File over the upload limit (`"Files can be up to 25 MB"`) | Show `detail`; keep the attachment chip so the owner can remove it |
 | 415 | File type not accepted | Show "This kind of file cannot be saved. Send a photo, a PDF or a voice note." |
-| 422 (string detail) | Rule broken: empty text and no link, bad link, empty file, same page twice | Show `detail` |
+| 422 (string detail) | Rule broken: empty text and no link, bad link, empty file, same page twice, a blank question or message | Show `detail` |
 | 422 (array detail) | App bug: wrong shape | "Something went wrong on our side. Nothing was lost." + log |
 | 503 | A server part is not set up: `"The AI keys are not set up yet"`, `"Voice notes are not set up yet"`, `"File storage is not set up yet"` | See per-endpoint notes. Never a dead end: anything typed is saved with `/capture` instead |
 | 5xx other | Server error | "The server had a problem. Try again in a moment." + Try again |
@@ -229,7 +229,8 @@ The original bytes, `Content-Type` = what was uploaded, `Cache-Control: private,
 See "Files" below for how to load it with the token.
 
 ### `POST /entries/retry`
-No body. Every `failed` entry goes back to `pending` with `attempts` 0.
+No body. Every `failed` entry, and every `pending` one that has used up its tries, goes back to
+`pending` with `attempts` 0.
 Response 200: `{ "requeued": number }`. The server files them within minutes (if AI is set up).
 
 ### `POST /agent` **AI**
@@ -351,6 +352,8 @@ Response 200:
 }
 ```
 `nodes.length === limit` means the map was cut off. Day nodes are included; the app hides them.
+The response carries a weak `ETag`; send it back as `If-None-Match` and an unchanged map is
+answered with 304 and no body (keep showing the cached one).
 
 ### `GET /suggestions`
 Query: `status` (`pending` default | `accepted` | `dismissed` | `saved`),
@@ -365,10 +368,12 @@ Meaning by kind, and the order of `things`:
 | `duplicate` | `Is "A" the same as "B"?` or `Merge "A" into "B"?` | `[goes, stays]` | merges `things[0]` into `things[1]` (the second page stays) |
 | `delete` | `Delete "X"?` | `[X]` | deletes the page; body says how many notes and lines go with it |
 
-### `POST /suggestions/{id}/accept` **AI**
-Response 200 `SuggestionOut` with `status: "accepted"` (already-accepted returns the same).
-404 `"Suggestion not found"`, 409 with a plain `detail`, 503 without AI keys (this applies to
-**every** kind, including merges and deletes from the agent).
+### `POST /suggestions/{id}/accept` (**AI** for `idea` only)
+Response 200 `SuggestionOut` with `status: "accepted"` (already-accepted returns the same; a
+double tap is applied once).
+404 `"Suggestion not found"`, 409 with a plain `detail`, 503 without AI keys **only for an
+`idea`** (its new page is embedded). Merges (`duplicate`), deletes and lines (`link`) need no AI
+and work without keys. Accepting a `link` that the map already has draws nothing twice.
 
 ### `POST /suggestions/{id}/dismiss`
 Response 200 `SuggestionOut` (`status: "dismissed"`). Remembered; not proposed again. Works without AI.

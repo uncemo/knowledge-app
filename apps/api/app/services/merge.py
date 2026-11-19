@@ -4,6 +4,7 @@ from sqlalchemy import delete, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db import lock_map
 from app.models import Fact, Link, Suggestion, Thing, entry_things, thing_tags
 from app.text import name_keys, normalize
 
@@ -12,6 +13,13 @@ async def merge_things(session: AsyncSession, keep: Thing, drop: Thing) -> Thing
     """Fold `drop` into `keep`: its lines, facts, tags, sources and names. Then delete it."""
     if keep.id == drop.id:
         raise ValueError("A thing cannot be merged into itself")
+    # Wait for any filing in progress, or its new notes and lines on `drop` would go with it.
+    await lock_map(session)
+    keep_id, drop_id = keep.id, drop.id
+    keep = await session.get(Thing, keep_id, populate_existing=True)
+    drop = await session.get(Thing, drop_id, populate_existing=True)
+    if keep is None or drop is None:
+        raise LookupError("One of the things in this suggestion no longer exists")
     if drop.is_self:
         keep, drop = drop, keep  # my own page always survives
 

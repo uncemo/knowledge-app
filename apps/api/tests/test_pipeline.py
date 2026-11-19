@@ -303,3 +303,20 @@ async def test_a_note_only_about_me_skips_the_map_model(db, add):
 
     await add("Selin is dating Mehmet", ScriptedExtractor(selin_dating_mehmet), mapper)
     assert len(mapper.calls) == 1  # a note about others still gets its lines drawn
+
+
+def test_a_misspelt_timezone_falls_back_to_local_in_development_and_stops_production():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    assert Settings(timezone="Europe/Lodnon").timezone == ""
+    assert Settings(timezone="Europe/London").timezone == "Europe/London"
+    with pytest.raises(ValidationError, match="TIMEZONE"):
+        Settings(
+            environment="production",
+            api_token="x" * 40,
+            database_url="postgresql+asyncpg://db.example/kb",
+            timezone="Europe/Lodnon",
+        )

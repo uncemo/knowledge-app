@@ -8,13 +8,14 @@ import re
 import uuid
 from datetime import datetime
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import Services
 from app.ai.suggest import SuggestContext
 from app.config import get_settings
+from app.db import lock_map
 from app.models import (
     AiBatch,
     Entry,
@@ -275,35 +276,50 @@ async def _store(session: AsyncSession, proposals, by_handle: dict[str, Thing]) 
 
 
 async def suggestion_out(session: AsyncSession, suggestion: Suggestion) -> SuggestionOut:
-    refs: list[ThingRef] = []
-    if suggestion.source_thing_ids:
-        found = {
-            t.id: t
-            for t in await session.scalars(
-                select(Thing).where(Thing.id.in_(suggestion.source_thing_ids))
-            )
-        }
-        refs = [
-            ThingRef.of(t)
-            for t in (found.get(i) for i in suggestion.source_thing_ids)
-            if t is not None
-        ]
-    return SuggestionOut(
-        id=suggestion.id,
-        kind=suggestion.kind,
-        title=suggestion.title,
-        body=suggestion.body,
-        status=suggestion.status,
-        things=refs,
-        source_entry_ids=list(suggestion.source_entry_ids),
-        created_at=suggestion.created_at,
-    )
+    [out] = await suggestion_outs(session, [suggestion])
+    return out
+
+
+async def suggestion_outs(session: AsyncSession, suggestions: list[Suggestion]) -> list[SuggestionOut]:
+    """Suggestions as the app reads them, with the pages they rest on. One query for all pages."""
+    wanted = {i for s in suggestions for i in (s.source_thing_ids or [])}
+    found: dict[uuid.UUID, Thing] = {}
+    if wanted:
+        found = {t.id: t for t in await session.scalars(select(Thing).where(Thing.id.in_(wanted)))}
+    return [
+        SuggestionOut(
+            id=suggestion.id,
+            kind=suggestion.kind,
+            title=suggestion.title,
+            body=suggestion.body,
+            status=suggestion.status,
+            things=[
+                ThingRef.of(t)
+                for t in (found.get(i) for i in suggestion.source_thing_ids or [])
+                if t is not None
+            ],
+            source_entry_ids=list(suggestion.source_entry_ids),
+            created_at=suggestion.created_at,
+        )
+        for suggestion in suggestions
+    ]
 
 
 async def accept(session: AsyncSession, services: Services | None, suggestion: Suggestion) -> Suggestion:
-    """Make the suggestion part of the map."""
+    """Make the suggestion part of the map. Accepting it twice (a double tap) does it once."""
     if suggestion.status == "accepted":
         return suggestion
+    if suggestion.kind in ("duplicate", "delete"):
+        await lock_map(session)  # never while an entry is being filed onto these pages
+    claimed = await session.scalar(
+        update(Suggestion)
+        .where(Suggestion.id == suggestion.id, Suggestion.status != "accepted")
+        .values(status="accepted")
+        .returning(Suggestion.id)
+    )
+    if claimed is None:
+        await session.refresh(suggestion)
+        return suggestion  # someone else accepted it meanwhile
     payload = suggestion.payload or {}
     tags = TagBook(session, list((await session.scalars(select(Tag))).all()))
 
@@ -317,17 +333,28 @@ async def accept(session: AsyncSession, services: Services | None, suggestion: S
         target = await session.get(Thing, uuid.UUID(payload["target_id"]))
         if source is None or target is None:
             raise LookupError("One of the things in this suggestion no longer exists")
-        link = Link(
-            id=uuid.uuid4(),
-            source_thing_id=source.id,
-            target_thing_id=target.id,
-            relation=payload["relation"],
-            note=suggestion.body,
-            origin="accepted_suggestion",
+        drawn = await session.scalar(
+            select(Link.id).where(
+                Link.ended_at.is_(None),
+                func.lower(Link.relation) == payload["relation"].lower(),
+                or_(
+                    (Link.source_thing_id == source.id) & (Link.target_thing_id == target.id),
+                    (Link.source_thing_id == target.id) & (Link.target_thing_id == source.id),
+                ),
+            ).limit(1)
         )
-        session.add(link)
-        await session.flush()
-        await tag_link(link, payload.get("tags", []))
+        if drawn is None:  # the map already has this line: accepting adds nothing twice
+            link = Link(
+                id=uuid.uuid4(),
+                source_thing_id=source.id,
+                target_thing_id=target.id,
+                relation=payload["relation"],
+                note=suggestion.body,
+                origin="accepted_suggestion",
+            )
+            session.add(link)
+            await session.flush()
+            await tag_link(link, payload.get("tags", []))
 
     elif suggestion.kind == "idea":
         idea = Thing(
@@ -368,8 +395,9 @@ async def accept(session: AsyncSession, services: Services | None, suggestion: S
     elif suggestion.kind == "duplicate":
         new_id, other_id = (uuid.UUID(i) for i in payload["thing_ids"])
         new, other = await session.get(Thing, new_id), await session.get(Thing, other_id)
-        if new is not None and other is not None:
-            await merge_things(session, keep=other, drop=new)  # the older page stays
+        if new is None or other is None:
+            raise LookupError("One of the things in this suggestion no longer exists")
+        await merge_things(session, keep=other, drop=new)  # the older page stays
 
     elif suggestion.kind == "delete":
         thing = await session.get(Thing, uuid.UUID(payload["thing_id"]))

@@ -15,7 +15,7 @@ import uuid
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -30,6 +30,7 @@ from app.ai.extraction import (
 )
 from app.ai.mapping import Mapper
 from app.config import get_settings
+from app.db import lock_map
 from app.models import (
     Entry,
     Fact,
@@ -64,20 +65,29 @@ from app.text import (
 
 log = logging.getLogger(__name__)
 
-# One entry is filed at a time, so two entries naming the same new person cannot both create them.
-_PIPELINE_LOCK = 7_316_001
 _CONTEXT_ROWS = 80
 
 
 async def process_entry(session: AsyncSession, entry_id: uuid.UUID, services: Services) -> Entry:
     """File one entry. Never raises for a failed entry: it is marked failed with the reason."""
-    entry = await session.get(Entry, entry_id)
+    # Claimed in one statement: the worker and the entry's own background task may both try.
+    claimed = await session.scalar(
+        update(Entry)
+        .where(Entry.id == entry_id, Entry.status.in_(("pending", "failed")))
+        .values(
+            status="processing",
+            error=None,
+            attempts=func.coalesce(Entry.attempts, 0) + 1,
+            processing_started_at=func.now(),
+        )
+        .returning(Entry.id)
+    )
+    await session.commit()
+    entry = await session.get(Entry, entry_id, populate_existing=True)
     if entry is None:
         raise LookupError(f"No entry {entry_id}")
-    entry.status = "processing"
-    entry.error = None
-    entry.attempts = (entry.attempts or 0) + 1
-    await session.commit()
+    if claimed is None:
+        return entry  # already filed, or being filed by someone else
 
     try:
         if not (entry.raw_text or "").strip():
@@ -142,7 +152,8 @@ async def _file_entry(
         embedder.embed([entry_text], "document"), embedder.embed([entry_text], "query")
     )
 
-    await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _PIPELINE_LOCK})
+    # One entry is filed at a time, so two entries naming the same new person cannot both create them.
+    await lock_map(session)
     entry.embedding = doc_vec
 
     candidates = await find_candidates(

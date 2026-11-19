@@ -13,7 +13,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import get_converter, get_services, get_storage
@@ -22,7 +22,7 @@ from app.config import get_settings
 from app.db import SessionLocal, get_db
 from app.models import Entry
 from app.schemas import CaptureIn, EntryDetail, EntryOut
-from app.services.entries import entry_detail
+from app.services.entries import entry_detail, entry_details
 from app.services.pipeline import process_entry
 from app.storage import Storage
 
@@ -140,14 +140,17 @@ async def feed(
     entries = await db.scalars(
         select(Entry).order_by(Entry.created_at.desc()).limit(limit).offset(offset)
     )
-    return [await entry_detail(db, entry) for entry in entries.all()]
+    return await entry_details(db, list(entries.all()))
 
 
 @router.post("/entries/retry")
 async def retry_failed(db: AsyncSession = Depends(get_db)) -> dict[str, int]:
     """Give entries that ran out of tries another go. The server picks them up within minutes."""
+    out_of_tries = (Entry.status == "pending") & (Entry.attempts >= get_settings().max_attempts)
     result = await db.execute(
-        update(Entry).where(Entry.status == "failed").values(status="pending", attempts=0, error=None)
+        update(Entry)
+        .where(or_(Entry.status == "failed", out_of_tries))
+        .values(status="pending", attempts=0, error=None)
     )
     await db.commit()
     return {"requeued": result.rowcount}

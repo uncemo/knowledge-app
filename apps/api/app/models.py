@@ -43,6 +43,8 @@ class Entry(Base):
     embedding: Mapped[Any | None] = mapped_column(Vector(EMBEDDING_DIM), deferred=True)
     created_at: Mapped[datetime] = _created()
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when filing starts: a lease, so an entry whose filing was killed is picked up again.
+    processing_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     @property
     def has_file(self) -> bool:
@@ -137,6 +139,15 @@ class Suggestion(Base):
     status: Mapped[str] = mapped_column(Text, default="pending")
     dedupe_key: Mapped[str | None] = mapped_column(Text, unique=True)
     created_at: Mapped[datetime] = _created()
+
+
+class WorkerRun(Base):
+    """When the server last did one of its periodic jobs."""
+
+    __tablename__ = "worker_runs"
+
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    ran_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class AgentLog(Base):

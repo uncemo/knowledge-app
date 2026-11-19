@@ -2,6 +2,8 @@
 
 import uuid
 
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Tag, utcnow
@@ -31,8 +33,13 @@ class TagBook:
                 continue
             tag = self._by_name.get(name) or self._by_key.get(tag_key(name))
             if tag is None:
-                tag = Tag(id=uuid.uuid4(), name=name, created_at=utcnow())
-                self._session.add(tag)
+                # Another request may be making the same tag right now: whoever is first wins.
+                await self._session.execute(
+                    insert(Tag)
+                    .values(id=uuid.uuid4(), name=name, created_at=utcnow())
+                    .on_conflict_do_nothing(index_elements=["name"])
+                )
+                tag = await self._session.scalar(select(Tag).where(Tag.name == name))
                 self._by_name[name] = tag
                 self._by_key[tag_key(name)] = tag
             out[tag.id] = tag
@@ -53,8 +60,7 @@ async def merge_tag(session: AsyncSession, source_name: str, into_name: str) -> 
 
     Returns the surviving tag's name, or None if there was nothing to do.
     """
-    from sqlalchemy import delete, literal, select
-    from sqlalchemy.dialects.postgresql import insert
+    from sqlalchemy import delete, literal
 
     from app.models import entry_tags, link_tags, thing_tags
 

@@ -1,9 +1,10 @@
 """Tags and the graph: the two views that cut across the whole map."""
 
+import hashlib
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
@@ -143,14 +144,52 @@ async def tag_page(name: str, db: AsyncSession = Depends(get_db)):
 GRAPH_IN_CHUNK = 10_000
 
 
+# What /graph shows changes only when one of these does. Thing.updated_at moves on a rename,
+# a retype or a tag change; lines are never edited in place, only added, ended or deleted;
+# anything a filing changes (say, a line's tags) comes with a new processed_at.
+_GRAPH_VERSION = text(
+    """
+    SELECT (SELECT count(*) FROM things), (SELECT max(updated_at) FROM things),
+           (SELECT max(created_at) FROM things),
+           (SELECT count(*) FROM links), (SELECT count(*) FROM links WHERE ended_at IS NULL),
+           (SELECT max(created_at) FROM links),
+           (SELECT count(*) FROM thing_tags), (SELECT count(*) FROM link_tags),
+           (SELECT md5(coalesce(string_agg(id::text || name, ',' ORDER BY id), '')) FROM tags),
+           (SELECT max(processed_at) FROM entries)
+    """
+)
+
+
+async def _graph_etag(db: AsyncSession, *params) -> str:
+    version = (await db.execute(_GRAPH_VERSION)).one()
+    digest = hashlib.sha256(repr((tuple(version), params)).encode()).hexdigest()[:32]
+    return f'W/"{digest}"'
+
+
+def _matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    tags = {t.strip().removeprefix("W/") for t in if_none_match.split(",")}
+    return "*" in tags or etag.removeprefix("W/") in tags
+
+
 @router.get("/graph", response_model=GraphOut)
 async def graph(
+    request: Request,
+    response: Response,
     tags: list[str] = Query(default_factory=list, description="Objects must carry all of these"),
     types: list[str] = Query(default_factory=list, description="Objects of any of these types"),
     limit: int = Query(1000, ge=1, le=5000),
     db: AsyncSession = Depends(get_db),
 ):
-    """Nodes and lines for the map view. Filters combine: #friends + #london, people only."""
+    """Nodes and lines for the map view. Filters combine: #friends + #london, people only.
+
+    Carries an ETag: sent back in If-None-Match, an unchanged map is answered with 304.
+    """
+    etag = await _graph_etag(db, sorted(tags), sorted(types), limit)
+    if _matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+    response.headers["ETag"] = etag
     stmt = select(Thing)
     for raw in tags:
         stmt = stmt.where(

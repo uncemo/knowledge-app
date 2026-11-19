@@ -192,13 +192,16 @@ async def test_merging_needs_my_yes_and_can_be_cancelled(client, add, brain, db)
     assert cancelled["pending"] == [] and cancelled["did"] == []
     assert await db.scalar(select(func.count()).select_from(Thing).where(Thing.name == "Quill")) == 1
 
-    # Asked again and confirmed this time.
+    # The agent is told I said no before; asked again only because I now ask for it myself.
+    seen = []
     brain.steps = [
         [use("search", query="zed"), use("search", query="quill")],
         lambda m: [use("ask_merge", keep="O1", drop="O2")],
+        lambda m: seen.append(last_result(m)) or [use("ask_merge", keep="O1", drop="O2", again=True)],
         say("Merge?"),
     ]
     await ask_agent(client, "actually they are the same")
+    assert "already said no" in seen[0]
     brain.steps = [[use("confirm", action="A1")], say("Merged.")]
     merged = await ask_agent(client, "yes")
 
@@ -321,3 +324,31 @@ def test_only_a_plain_yes_counts():
         assert says_yes(yes), yes
     for no in ["No, don't merge it", "I'm not sure", "don't do it", "no thanks, not ok", "wait", "hayır", "what?"]:
         assert not says_yes(no), no
+
+
+async def test_a_request_i_turned_down_is_not_reopened_without_me_asking(client, add, brain, db):
+    await build(add)
+    zed = await db.scalar(select(Thing).where(Thing.name == "Zed"))
+    quill = await db.scalar(select(Thing).where(Thing.name == "Quill"))
+    first, second = sorted([str(zed.id), str(quill.id)])
+    turned_down = Suggestion(
+        kind="duplicate", title='Is "Quill" the same as "Zed"?', status="dismissed",
+        payload={"thing_ids": [str(quill.id), str(zed.id)]}, dedupe_key=f"duplicate:{first}:{second}",
+    )
+    db.add(turned_down)
+    await db.commit()
+    when = turned_down.created_at
+    seen = []
+    brain.steps = [
+        [use("search", query="zed"), use("search", query="quill")],
+        lambda m: [use("ask_merge", keep="O1", drop="O2")],
+        lambda m: seen.append(last_result(m)) or say("You said no to that before."),
+    ]
+
+    out = await ask_agent(client, "anything to tidy?")
+
+    assert "already said no" in seen[0] and out["pending"] == []
+    again = (await db.execute(
+        select(Suggestion.status, Suggestion.created_at).where(Suggestion.id == turned_down.id)
+    )).one()
+    assert tuple(again) == ("dismissed", when)

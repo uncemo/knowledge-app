@@ -138,3 +138,16 @@ async def test_claude_is_given_web_search_only_when_allowed():
     assert 'begins "From the web:"' in requests[1]["system"]
     assert requests[1]["messages"][:2] == history and requests[1]["model"] == "claude-sonnet-5-5"
     assert on.web_sources == [WebSource("https://nimbus.example", "Nimbus")]  # listed once
+
+
+async def test_blank_questions_messages_and_turns_are_turned_away_with_a_reason(client):
+    history = [{"role": "user", "content": "   "}]
+    for path, body in (
+        ("/ask", {"question": "   "}),
+        ("/agent", {"message": "  \n "}),
+        ("/ask", {"question": "who is Zed?", "history": history}),
+        ("/agent", {"message": "hi", "history": history}),
+    ):
+        response = await client.post(path, json=body)
+        assert response.status_code == 422, (path, body)
+        assert isinstance(response.json()["detail"], str)
